@@ -183,9 +183,12 @@ def start(repo: str, task: str, title: str, base: str = "main", slug: Optional[s
         raise ValueError(f"{repo_dir.name} tracks {SETTINGS_PATH}; zeroshot runs need their own copy")
 
     _git(repo_dir, "fetch", "--quiet", "origin", "--", base)
-    # --no-track: the branch must not follow origin/<base>, so a bare `git push` has nowhere to go.
     branch = f"neo/zs-{slug}"
     _git(repo_dir, "worktree", "add", "--quiet", "--no-track", "-b", branch, str(worktree), f"origin/{base}")
+    # zeroshot >= 10.24 refuses a branch with no upstream, so track origin/<base> for its diffs, but
+    # point bare pushes at a remote that does not exist: a plain `git push` still has nowhere to go.
+    _git(worktree, "branch", "--set-upstream-to", f"origin/{base}", branch)
+    _git(worktree, "config", f"branch.{branch}.pushRemote", "no-bare-push")
     try:
         _allow_claude_tools(worktree)
         rules = standards(repo_dir)

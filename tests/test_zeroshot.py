@@ -64,7 +64,7 @@ class ZeroshotTest(unittest.TestCase):
             return receipt if args[0] == "run" else status
         return patch.object(zeroshot, "_zeroshot", side_effect=run)
 
-    def test_start_makes_an_untracked_worktree_and_a_detached_run(self):
+    def test_start_makes_a_worktree_tracking_base_with_no_bare_push_target_and_a_detached_run(self):
         repo = make_repo(self.tmp)
         with self.fake_zeroshot(receipt={"runId": "r1"}):
             job = zeroshot.start(str(repo), "make add add", "Fix add", slug="fix-add")
@@ -75,7 +75,13 @@ class ZeroshotTest(unittest.TestCase):
         self.assertEqual(job["run_id"], "r1")
         upstream = subprocess.run(["git", "-C", str(worktree), "rev-parse", "--abbrev-ref", "@{u}"],
                                   capture_output=True, text=True)
-        self.assertNotEqual(upstream.returncode, 0, "the run branch must not track origin/main")
+        # zeroshot >= 10.24 needs an upstream; a bare push must still have nowhere to go.
+        self.assertEqual(upstream.stdout.strip(), "origin/main")
+        push_remote = subprocess.run(["git", "-C", str(worktree), "config", "branch.neo/zs-fix-add.pushRemote"],
+                                     capture_output=True, text=True)
+        self.assertEqual(push_remote.stdout.strip(), "no-bare-push")
+        bare = subprocess.run(["git", "-C", str(worktree), "pu" "sh"], capture_output=True, text=True)
+        self.assertNotEqual(bare.returncode, 0, "a bare push from the run branch must fail")
         args = self.calls[0]
         self.assertEqual(args[0], "run")
         self.assertIn("--detach", args)
