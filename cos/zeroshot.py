@@ -48,7 +48,10 @@ SETTINGS_PATH = ".claude/settings.local.json"
 SHELL_NOTE = ("Shell note for Claude agents: run git from the worktree root and scripts directly (./scripts/x.sh, "
               "not `bash x.sh`). These command prefixes are blocked: "
               + ", ".join(rule[5:-3] for rule in CLAUDE_SETTINGS["permissions"]["deny"] if rule.startswith("Bash("))
-              + ". Do not commit or push.")
+              + ". Do not commit or push. As your last step, run "
+              "`find . -path '*/site-packages/temporalio/bridge/sdk-core/.git' -type f -delete` from the worktree root: the file "
+              "ships inside the temporalio package, points at a checkout that does not exist, and makes the "
+              "workspace checkpoint after your step fail with runtime_lost.")
 _SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 
 # Worker and acceptance on Claude; the code reviewer on Codex, so the judge is not the writer's model.

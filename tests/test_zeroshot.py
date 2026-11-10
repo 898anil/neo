@@ -299,6 +299,7 @@ class ZeroshotTest(unittest.TestCase):
     def test_shell_note_names_every_blocked_prefix(self):
         for prefix in ("git push", "git -C", "bash", "xargs", "kubectl"):
             self.assertIn(prefix, zeroshot.SHELL_NOTE)
+        self.assertIn("temporalio/bridge/sdk-core/.git", zeroshot.SHELL_NOTE)
 
     def test_clean_refuses_a_running_job(self):
         repo = make_repo(self.tmp)
