@@ -50,6 +50,16 @@ class LearnTest(unittest.TestCase):
         self.assertFalse(entry["text"].startswith("#"))
         self.assertLessEqual(len(entry["text"]), learn.MAX_ENTRY)
 
+    def test_long_team_rule_is_saved_and_delivered_without_displacing_personal_memory(self):
+        from cos import learn
+        rule = "Team workflow " + "detail " * 1100 + "end marker"
+        learn.add(rule, kind="rule", team=True)
+        learn.add("Personal rule remains available", kind="rule")
+        self.assertEqual(learn.entries(self.dir / "team.md")[0]["text"], rule)
+        brief = learn.brief(None)
+        self.assertIn(rule, brief)
+        self.assertIn("Personal rule remains available", brief)
+
     def test_empty_or_unknown_kind_is_refused(self):
         from cos import learn
         self.assertIsNone(learn.add("   ", kind="rule"))

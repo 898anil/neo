@@ -211,7 +211,7 @@ class SettingsTest(Base):
         for n in range(60):
             learn.add(f"owner rule number {n} with some padding words here", "rule")
         text = learn.brief(None)
-        self.assertGreater(len(text), learn.BRIEF_BUDGET // 2)
+        self.assertIn("owner rule number 0 ", text)
 
     def test_model_setting_reaches_the_command(self):
         from cos.runner import build_command
