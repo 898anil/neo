@@ -44,8 +44,9 @@ from typing import Optional
 ME, LESSONS, TEAM, PEOPLE, PENDING = "me.md", "lessons.md", "team.md", "people", "pending.md"
 KINDS = ("rule", "lesson")
 MAX_ENTRY = 300  # characters in one entry
+MAX_TEAM_ENTRY = 10000  # team rules can include a complete shared workflow
 MAX_PER_CAPTURE = 3  # entries one finished session may add
-BRIEF_BUDGET = 6000  # characters of memory in an agent's brief
+BRIEF_BUDGET = 18000  # characters of memory in an agent's brief
 HEADINGS = {ME: "# What you told me", LESSONS: "# Lessons from mistakes", TEAM: "# Team rules",
             PENDING: "# Shared notes waiting for the owner's approval"}
 _ENTRY_RE = re.compile(r"^- (?P<text>.+?)(?:\s*<!--\s*(?P<meta>.*?)\s*-->)?\s*$")
@@ -95,7 +96,7 @@ def rules_file(user: Optional[str] = None, team: bool = False) -> Path:
     return memory_dir() / PEOPLE / f"{user}.md"
 
 
-def _clean(text: str) -> str:
+def _clean(text: str, limit: int = MAX_ENTRY) -> str:
     text = " ".join(str(text or "").split())  # one line
     while True:  # nested markers ("<<!--!--") must not survive one pass
         cleaned = _COMMENT_RE.sub("", text)
@@ -103,7 +104,7 @@ def _clean(text: str) -> str:
             break
         text = cleaned
     text = text.lstrip("#>-* ").strip()
-    return text[:MAX_ENTRY].rstrip()
+    return text[:limit].rstrip()
 
 
 def _norm(text: str) -> str:
@@ -132,7 +133,7 @@ def add(text: str, kind: str, repo: Optional[str] = None, source: str = "",
     in pending.md for the owner (approve), since it would reach everyone's runs."""
     from . import people
 
-    text = _clean(text)
+    text = _clean(text, MAX_TEAM_ENTRY if team and kind == "rule" and not repo else MAX_ENTRY)
     if not text or kind not in KINDS:
         return None
     path = _repo_file(repo) if repo else None
@@ -348,12 +349,12 @@ def brief(cwd: Optional[str], budget: int = BRIEF_BUDGET, user: Optional[str] = 
     except ValueError:
         own = None  # not a real Slack id: team rules and shared notes only
     who = "the owner" if people.is_owner(user) else f"<@{user}>"
-    parts = [("Team rules (everyone's runs)", memory_dir() / TEAM, budget // 6)]
+    parts = [("Team rules (everyone's runs)", memory_dir() / TEAM, budget * 2 // 3)]
     if own:
-        parts.append((f"What {who} told you (their standing rules)", own, budget // 2))
+        parts.append((f"What {who} told you (their standing rules)", own, budget // 6))
     if repo and _repo_file(repo):
-        parts.append((f"Notes for the {repo} repository", _repo_file(repo), budget // 4))
-    parts.append(("Lessons from earlier mistakes", memory_dir() / LESSONS, budget // 4))
+        parts.append((f"Notes for the {repo} repository", _repo_file(repo), budget // 12))
+    parts.append(("Lessons from earlier mistakes", memory_dir() / LESSONS, budget // 12))
     sections, left, carry = [], budget, 0
     for i, (title, path, share) in enumerate(parts):
         cap = left if i == len(parts) - 1 else min(left, share + carry)  # unused share rolls forward
