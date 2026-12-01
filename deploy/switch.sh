@@ -18,7 +18,7 @@ MINI_LABEL=${NEO_MINI_LABEL:-com.anil.neo-slack-bot}
 SPARK_DIR=${NEO_SPARK_DIR:-/home/neo/slack-claude-bot}
 SPARK_HOME=${NEO_SPARK_HOME:-/home/neo}
 STATE="auto_rca.json cards.json chief.json findings.json loops.json mentions.json seen.json sessions.json
-settings.json titles.json urgent.json usage.json watches.json broker.json personal.json onboarding.json
+settings.json titles.json urgent.json usage.json shared-claude-usage.json watches.json broker.json personal.json onboarding.json
 undo.json sign_in_threads.json digests runs"
 
 say() { printf '==> %s\n' "$*"; }

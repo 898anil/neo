@@ -234,6 +234,20 @@ def doppler_token(account: str) -> str:
     return lines[0] if code == 0 and len(lines) == 1 and re.fullmatch(r"[A-Za-z0-9_.-]+", lines[0]) else ""
 
 
+def lacks_claude_login(account: str) -> Optional[bool]:
+    """Ask neo-run whether it has stored Claude credentials, as its launcher does.
+
+    An expired personal credential still takes precedence over the lent one, even
+    when `claude auth status` says logged out. Unknown launcher output fails closed.
+    """
+    try:
+        _, out = run(account, "claude", "status", timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    match = re.search(r"^neo-run: .*; logins claude=(own|none)\b", out, re.M)
+    return (match.group(1) == "none") if match else None
+
+
 def signed_in(account: str, tool: str) -> Optional[bool]:
     """Whether the account has its own login for this tool; None when that can't be told."""
     try:

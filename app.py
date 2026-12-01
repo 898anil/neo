@@ -46,7 +46,7 @@ import sessions  # noqa: E402
 from commands import Progress, clip, code_block  # noqa: E402
 from cos import brief as morning, fleet, pause, settings, watches  # noqa: E402
 from cos.alerts import AlertGate  # noqa: E402
-from cos import accounts, autonomy, broker, dashlink, home_tab, intent, learn, logins, onboarding, people, tokens, voice  # noqa: E402
+from cos import accounts, autonomy, broker, dashlink, fallback, home_tab, intent, learn, logins, onboarding, owner_forward, people, tokens, voice  # noqa: E402
 from cos.config import OWNER_MESSAGE_MARK, THREAD_CONTEXT_HEAD, agent_brief, default_engine, exit_with_parent, owner_name, workdir  # noqa: E402
 from cos.herdr import Herdr, HerdrError  # noqa: E402
 from cos.interactive import InteractiveRun  # noqa: E402
@@ -479,6 +479,7 @@ async def run_headless(client, channel: str, thread_ts: str, entry: Optional[dic
     mine = people.load(user)
     who = people.run_settings(user, MODE)
     role = people.role(user)
+    forwarded = accounts.enabled() and owner_forward.selected(user, role)
     key = thread_ts
     if entry and not _same_asker(entry, user, role):
         # Someone else's session: this person gets their own, kept beside it, so neither takes over
@@ -487,17 +488,18 @@ async def run_headless(client, channel: str, thread_ts: str, entry: Optional[dic
         entry = await sessions.get_thread(key)
         if not _same_asker(entry, user, role):
             entry = None
-    engine = req.engine or (entry or {}).get("engine") or mine.get("engine") or default_engine()
+    engine = "codex" if forwarded else req.engine or (entry or {}).get("engine") or mine.get("engine") or default_engine()
     if who["engine"] and engine != who["engine"]:
         await client.chat_postMessage(channel=channel, thread_ts=thread_ts,
                                       text=f"_Your role ({role}) runs on {who['engine']}, so I'm using that instead of {engine}._")
         engine = who["engine"]
-    same_engine = entry and entry.get("runtime") == "headless" and entry.get("engine") == engine
     account = None
     if accounts.enabled():  # their own Linux account (cos/accounts.py), created on first use; the owner's too
         info = await slack_user(client, user)
         try:
-            if accounts.isolated(user):
+            if forwarded:
+                account = await asyncio.to_thread(accounts.owner_account)
+            elif accounts.isolated(user):
                 account = await asyncio.to_thread(accounts.ensure, user, mine.get("name") or accounts.display_name(info) or user)
             else:
                 account = await asyncio.to_thread(accounts.owner_account)
@@ -506,12 +508,37 @@ async def run_headless(client, channel: str, thread_ts: str, entry: Optional[dic
             await client.chat_postMessage(channel=channel, thread_ts=thread_ts,
                                           text=f":x: I couldn't set up your workspace on this machine: `{exc}`")
             return False
+    # An isolated person may have a different Claude subscription. Only use the shared
+    # quota signal when neo-run will actually lend the explicitly configured shared token.
+    shared_claude = False
+    if engine == "claude" and os.environ.get("NEO_CLAUDE_CODEX_FALLBACK") == "1":
+        if account and os.environ.get("NEO_SHARED_CLAUDE_TOKEN"):
+            shared_claude = await asyncio.to_thread(logins.lacks_claude_login, account) is True
+        elif not account:
+            shared_claude = True  # all runs use the service account's Claude login
+    quota_available = claude_available(shared=bool(account))[0] if shared_claude else True
+    fell_back = fallback.use_codex(engine, role, shared_claude, quota_available)
+    if fell_back:
+        engine = "codex"
+        await client.chat_postMessage(channel=channel, thread_ts=thread_ts,
+                                      text="_Shared Claude quota is exhausted, so I'm starting a new Codex session._")
+    if forwarded:
+        await client.chat_postMessage(channel=channel, thread_ts=thread_ts,
+                                      text="_I'm forwarding this request to the owner's Codex._")
+    same_engine = entry and entry.get("runtime") == "headless" and entry.get("engine") == engine
     cwd = accounts.cwd_for(account, req.cwd) if account else (req.cwd or WORKDIR)
     system = await asyncio.to_thread(agent_brief, cwd, user)  # reads memory and runs git: not on the event loop
     # what this CoS is for and may not do, and to resolve things itself before asking another (cos/broker.py)
-    system = "\n\n".join(filter(None, (system, broker.charter(user), broker.guide(), accounts.brief(account) if account else "")))
+    if forwarded:
+        system = "\n\n".join(filter(None, (system, f"This request is from Slack user {user}. "
+                 "It runs in the owner's shared workspace, using the owner's Codex and its access. "
+                 "Respond to the requester in the originating Slack thread.")))
+    else:
+        system = "\n\n".join(filter(None, (system, broker.charter(user), broker.guide(), accounts.brief(account) if account else "")))
     slack = {"slack_channel": channel, "slack_thread": thread_ts, "slack_url": thread_url(channel, thread_ts),
              "system_prompt": system, "conclude": bool(system), "slack_user": user, "role": role}
+    if account and shared_claude and not fell_back:
+        slack["shared_claude_quota"] = True
     if account:
         profile = ((await slack_user(client, user)) or {}).get("profile") or {}
         slack.update(account=account, git_name=mine.get("name") or profile.get("real_name") or "",
@@ -524,7 +551,7 @@ async def run_headless(client, channel: str, thread_ts: str, entry: Optional[dic
         same_engine = bool(same_engine) and earlier == account
     if who["cli_args"]:
         slack["cli_args"] = who["cli_args"]
-    if who["model"] and engine == (mine.get("engine") or default_engine()):
+    if who["model"] and not fell_back and not forwarded and engine == (mine.get("engine") or default_engine()):
         slack["model"] = who["model"]  # a model id belongs to the engine it was picked for
     if kind:
         slack["kind"] = kind
@@ -598,7 +625,7 @@ async def run_headless(client, channel: str, thread_ts: str, entry: Optional[dic
     hint = setup_hint(progress.final + "\n" + _run_errors(run))
     if hint and user:
         await reporter.say(hint)
-    elif user and accounts.isolated(user):
+    elif user and accounts.isolated(user) and not forwarded:
         asyncio.create_task(nudge_setup(client, user))
     if posted:
         if status not in ("done", "cancelled"):
@@ -2088,7 +2115,13 @@ async def on_a2a_work(ack, body, client) -> None:
     if not await may_use(client, user):
         return
     yes = action["action_id"] == "a2a_work_yes"
-    row = await asyncio.to_thread(broker.approve_work, action["value"], user, yes)
+    try:
+        row = await asyncio.to_thread(broker.approve_work, action["value"], user, yes)
+    except Exception:  # noqa: BLE001 - say so; the task is back to waiting, so the buttons still work
+        log.exception("could not start delegated task %s", action["value"])
+        await client.chat_postEphemeral(channel=body["channel"]["id"], user=user,
+                                        text=":warning: Your neo couldn't start that. Try the button again in a minute.")
+        return
     note = "Already decided." if not row else ":hammer_and_wrench: Your neo is on it." if yes else ":no_entry: Declined."
     kept = [b for b in body["message"].get("blocks", []) if b.get("type") != "actions"]
     await client.chat_update(channel=body["channel"]["id"], ts=body["message"]["ts"], text=note,
@@ -2420,7 +2453,9 @@ async def handle_mention(event: dict, client) -> None:
         except Exception:  # noqa: BLE001 - e.g. a channel neo can't post ephemerals in
             log.info("refused %s: %s", user, why)
         return
-    asyncio.create_task(maybe_onboard(client, user))
+    direct_forward = accounts.enabled() and owner_forward.selected(user, people.role(user))
+    if not direct_forward:
+        asyncio.create_task(maybe_onboard(client, user))
     if event.get("files"):
         await resolve_files(client, event)
     # Reply inside the mention's thread; start a new thread on a top-level mention.
@@ -2438,7 +2473,7 @@ async def handle_mention(event: dict, client) -> None:
              user, channel, thread_ts, req.command, req.engine, req.live)
 
     req = await route_apply(req, thread_ts)
-    if req.command == "run" and not entry and intent.likely(raw):  # "send my brief at 8": about neo, not a task
+    if req.command == "run" and not direct_forward and not entry and intent.likely(raw):  # "send my brief at 8": about neo, not a task
         await _react(client, channel, event["ts"], "eyes")  # seen, while the short check runs
         found = await asyncio.to_thread(intent.classify, raw)
         if found:

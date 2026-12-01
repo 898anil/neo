@@ -71,6 +71,30 @@ thread instead.) Tune with `NEO_NOTIFY_USER`, `NEO_NOTIFY_MIN_WORK_SECONDS`, `NE
 used when you don't name one: Slack mentions, +, PR reviews and fixes, and work on findings. It is stored in
 `settings.json` and wins over `NEO_DEFAULT_ENGINE`.
 
+**Forward to the owner's Codex.** Set `NEO_OWNER_FORWARD_USERS` to a comma-separated list of Slack user
+IDs to forward their headless Slack tasks directly to Codex in the owner's Linux account. This does not
+check the requester's model logins; the requester is still identified on the run and gets its answer in
+the original thread. These runs can access the owner's files and credentials and use the owner's Codex
+allowance. Only full-role people can use this route; restricted roles retain their existing enforcement.
+People can be added to the list; alternatively, set `NEO_OWNER_FORWARD_NEW_USERS=1` to also forward
+full-role people without an existing Neo account. Restart Neo after changing these settings.
+
+**Claude quota fallback.** Set `NEO_CLAUDE_CODEX_FALLBACK=1` to route full-role, headless Slack tasks
+to Codex while the shared Claude login is known to be quota-limited. Neo announces the switch and starts
+a new Codex session using the Slack thread as context. The first request that discovers the limit can fail;
+send it again after the rejection is recorded. Existing Codex threads continue on Codex; new threads use
+Claude again after its recorded reset. Personal Claude logins and restricted roles are not switched. Live
+agents, scheduled work, and Claude-only features are not covered by this fallback.
+
+Codex must be installed and authenticated in the execution account. With per-person Linux accounts,
+Neo can lend `NEO_SHARED_OPENAI_KEY` when a person has no Codex login; this is separately billed API
+usage. To use a managed company Codex workspace instead, configure [Codex workload identity federation](https://developers.openai.com/api/docs/guides/workload-identity-federation),
+then pass its required environment variables to the execution accounts using `NEO_ACCOUNT_ENV` and
+ensure each can read a current identity-token file. Federation is a workspace-enabled beta and requires
+an identity provider and token renewal; setting this flag does not set up authentication. Workload identity
+variables take precedence over stored Codex logins, including a person's own login. Protect the token file
+and its directory, and grant access only to trusted workloads.
+
 **Watches** (Work tab) are standing checks on a schedule: *Sentry* (new and regressed production issues) is on
 by default every 2 hours in work hours (Mon-Fri 08:00-20:00), and so is *Production errors* (`gcloud logging`
 on the project in `NEO_GCP_PROD_PROJECT`) when that is set; *CI on main* (the `NEO_GITHUB_ORG` repositories, or
