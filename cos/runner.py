@@ -509,7 +509,10 @@ class Run:
                             continue
                         rtype = raw.get("type")
                         if rtype == "rate_limit_event":
-                            save_rate_limits(raw.get("rate_limit_info") or {})
+                            info = raw.get("rate_limit_info") or {}
+                            save_rate_limits(info)
+                            if self.meta().get("shared_claude_quota"):
+                                save_rate_limits(info, shared=True)
                         completed = completed or rtype in ("result", "turn.completed")
                         failed_turn = failed_turn or rtype == "turn.failed" or (rtype == "result" and raw.get("is_error"))
                         if rtype == "result" and raw.get("is_error"):
@@ -640,20 +643,21 @@ def pid_alive(pid: Optional[int]) -> bool:
     return True
 
 
-def save_rate_limits(info: dict) -> None:
+def save_rate_limits(info: dict, shared: bool = False) -> None:
     """Claude reports its usage windows (5-hour, weekly) in the stream; keep the latest."""
     windows = info.get("unifiedWindows") or {}
     record = {"at": now_iso(), "status": info.get("status"), "windows": {
         name: {"used": w.get("utilization"), "resets_at": w.get("resetsAt")} for name, w in windows.items() if isinstance(w, dict)}}
-    tmp = cos_home() / "usage.json.tmp"
+    filename = "shared-claude-usage.json" if shared else "usage.json"
+    tmp = cos_home() / (filename + ".tmp")
     try:
         tmp.write_text(json.dumps(record))
-        tmp.replace(cos_home() / "usage.json")
+        tmp.replace(cos_home() / filename)
     except OSError:
         pass
 
 
-def claude_available(now: Optional[float] = None) -> tuple[bool, Optional[int]]:
+def claude_available(now: Optional[float] = None, shared: bool = False) -> tuple[bool, Optional[int]]:
     """Whether the latest Claude quota event permits another scheduled attempt.
 
     A missing or malformed record never blocks work.  The record is only a backoff
@@ -661,7 +665,8 @@ def claude_available(now: Optional[float] = None) -> tuple[bool, Optional[int]]:
     must have reset before a scheduler should submit again.
     """
     try:
-        record = json.loads((cos_home() / "usage.json").read_text())
+        filename = "shared-claude-usage.json" if shared else "usage.json"
+        record = json.loads((cos_home() / filename).read_text())
     except (OSError, ValueError):
         return True, None
     if not isinstance(record, dict):
