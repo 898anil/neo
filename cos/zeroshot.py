@@ -58,7 +58,6 @@ _SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,47}")
 DEFAULT_RUNTIME = {
     "harness": "claude",
     "provider": "anthropic",
-    "size": "medium",
     "nodes": {
         "worker": {"kind": "agent", "model": "claude-opus-5-5", "effort": "high"},
         "acceptance": {"kind": "agent", "model": "claude-opus-5-5", "effort": "high"},

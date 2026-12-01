@@ -23,6 +23,7 @@ import re
 import secrets
 import shutil
 import signal
+import subprocess
 import threading
 import time
 from datetime import datetime
@@ -46,7 +47,8 @@ import sessions  # noqa: E402
 from commands import Progress, clip, code_block  # noqa: E402
 from cos import brief as morning, fleet, pause, settings, watches  # noqa: E402
 from cos.alerts import AlertGate  # noqa: E402
-from cos import accounts, autonomy, broker, dashlink, home_tab, intent, learn, logins, onboarding, people, tokens, voice  # noqa: E402
+from cos import owner_forward  # noqa: E402
+from cos import accounts, autonomy, broker, code_mirror, dashlink, home_tab, intent, learn, logins, notify_judge, onboarding, people, robot_avatar, tokens, voice  # noqa: E402
 from cos.config import OWNER_MESSAGE_MARK, THREAD_CONTEXT_HEAD, agent_brief, default_engine, exit_with_parent, owner_name, workdir  # noqa: E402
 from cos.herdr import Herdr, HerdrError  # noqa: E402
 from cos.interactive import InteractiveRun  # noqa: E402
@@ -119,18 +121,24 @@ def cos_name(user: str, info: Optional[dict] = None) -> str:
 
 
 async def _identity(user: str) -> dict:
-    """username / icon_url for a message from this person's CoS (chat:write.customize)."""
+    """Personalized name and robotic profile photo for this person's CoS."""
     hit = _COS_ICONS.get(user)
     if not hit or time.monotonic() > hit[0]:
         info = await slack_user(app.client, user)
-        icon = ((info or {}).get("profile") or {}).get("image_72")
-        hit = (time.monotonic() + 3600, icon if str(icon or "").startswith("https://") else None, cos_name(user, info))
+        profile = (info or {}).get("profile") or {}
+        photo = profile.get("image_192") or profile.get("image_72") or ""
+        icon = photo if str(photo).startswith("https://") else None
+        retry = 3600
+        if icon:
+            try:
+                icon = await asyncio.to_thread(robot_avatar.url_for, user, icon) or icon
+            except Exception as exc:  # noqa: BLE001 - preserve a recognizable photo if generation fails
+                log.warning("could not create robot avatar for %s: %s", user, type(exc).__name__)
+                retry = 60
+        hit = (time.monotonic() + retry, icon, cos_name(user, info))
         _COS_ICONS[user] = hit
     name = people.load(user).get("cos_name") or hit[2]  # a name they chose wins at once; else the cached default
-    out = {"username": name[:80]}
-    if hit[1]:
-        out["icon_url"] = hit[1]
-    return out
+    return {"username": name[:80], **({"icon_url": hit[1]} if hit[1] else {"icon_emoji": ":robot_face:"})}
 
 
 _slack_post = AsyncWebClient.chat_postMessage
@@ -159,6 +167,8 @@ async def _post_as_cos(self, **kwargs):
             named = False
     if named:
         try:
+            kwargs.pop("icon_url", None)
+            kwargs.pop("icon_emoji", None)
             kwargs.update(await _identity(who))
         except Exception:  # noqa: BLE001 - post as neo rather than not at all
             log.exception("could not name the CoS for %s", who)
@@ -479,6 +489,7 @@ async def run_headless(client, channel: str, thread_ts: str, entry: Optional[dic
     mine = people.load(user)
     who = people.run_settings(user, MODE)
     role = people.role(user)
+    forwarded = accounts.enabled() and owner_forward.selected(user, role)
     key = thread_ts
     if entry and not _same_asker(entry, user, role):
         # Someone else's session: this person gets their own, kept beside it, so neither takes over
@@ -487,7 +498,7 @@ async def run_headless(client, channel: str, thread_ts: str, entry: Optional[dic
         entry = await sessions.get_thread(key)
         if not _same_asker(entry, user, role):
             entry = None
-    engine = req.engine or (entry or {}).get("engine") or mine.get("engine") or default_engine()
+    engine = "codex" if forwarded else req.engine or (entry or {}).get("engine") or mine.get("engine") or default_engine()
     if who["engine"] and engine != who["engine"]:
         await client.chat_postMessage(channel=channel, thread_ts=thread_ts,
                                       text=f"_Your role ({role}) runs on {who['engine']}, so I'm using that instead of {engine}._")
@@ -497,7 +508,9 @@ async def run_headless(client, channel: str, thread_ts: str, entry: Optional[dic
     if accounts.enabled():  # their own Linux account (cos/accounts.py), created on first use; the owner's too
         info = await slack_user(client, user)
         try:
-            if accounts.isolated(user):
+            if forwarded:
+                account = await asyncio.to_thread(accounts.owner_account)
+            elif accounts.isolated(user):
                 account = await asyncio.to_thread(accounts.ensure, user, mine.get("name") or accounts.display_name(info) or user)
             else:
                 account = await asyncio.to_thread(accounts.owner_account)
@@ -506,10 +519,17 @@ async def run_headless(client, channel: str, thread_ts: str, entry: Optional[dic
             await client.chat_postMessage(channel=channel, thread_ts=thread_ts,
                                           text=f":x: I couldn't set up your workspace on this machine: `{exc}`")
             return False
+    if forwarded:
+        await client.chat_postMessage(channel=channel, thread_ts=thread_ts, text="_I'm forwarding this request to the owner's Codex._")
     cwd = accounts.cwd_for(account, req.cwd) if account else (req.cwd or WORKDIR)
     system = await asyncio.to_thread(agent_brief, cwd, user)  # reads memory and runs git: not on the event loop
     # what this CoS is for and may not do, and to resolve things itself before asking another (cos/broker.py)
-    system = "\n\n".join(filter(None, (system, broker.charter(user), broker.guide(), accounts.brief(account) if account else "")))
+    if forwarded:
+        system = "\n\n".join(filter(None, (system, f"This request is from Slack user {user}. "
+                 "It runs in the owner's shared workspace, using the owner's Codex and its access. "
+                 "Respond to the requester in the originating Slack thread.")))
+    else:
+        system = "\n\n".join(filter(None, (system, broker.charter(user), broker.guide(), accounts.brief(account) if account else "")))
     slack = {"slack_channel": channel, "slack_thread": thread_ts, "slack_url": thread_url(channel, thread_ts),
              "system_prompt": system, "conclude": bool(system), "slack_user": user, "role": role}
     if account:
@@ -524,7 +544,7 @@ async def run_headless(client, channel: str, thread_ts: str, entry: Optional[dic
         same_engine = bool(same_engine) and earlier == account
     if who["cli_args"]:
         slack["cli_args"] = who["cli_args"]
-    if who["model"] and engine == (mine.get("engine") or default_engine()):
+    if who["model"] and not forwarded and engine == (mine.get("engine") or default_engine()):
         slack["model"] = who["model"]  # a model id belongs to the engine it was picked for
     if kind:
         slack["kind"] = kind
@@ -598,7 +618,7 @@ async def run_headless(client, channel: str, thread_ts: str, entry: Optional[dic
     hint = setup_hint(progress.final + "\n" + _run_errors(run))
     if hint and user:
         await reporter.say(hint)
-    elif user and accounts.isolated(user):
+    elif user and accounts.isolated(user) and not forwarded:
         asyncio.create_task(nudge_setup(client, user))
     if posted:
         if status not in ("done", "cancelled"):
@@ -913,7 +933,44 @@ def _notification(row: dict, kind: str, screen: str = "") -> str:
     quoted = "\n".join("> " + line for line in last.splitlines() if line.strip())
     if kind == "asks":
         return f":speech_balloon: *{row['title']}* asked you something ({where}){tail}\n{quoted}"
-    return f":white_check_mark: *{row['title']}* finished ({where}){tail}\n{quoted}"
+    why = f"\n_{row['why']}_" if row.get("why") else ""
+    return f":white_check_mark: *{row['title']}* finished ({where}){why}{tail}\n{quoted}"
+
+
+async def _send_agent_notification(client, row: dict, message: str) -> None:
+    """Post one agent notification to the owner; replies to it go to the agent."""
+    target = {"runtime": "agent", "session": row["session"], "pane_id": row["pane_id"]}
+    if NOTIFY_CHANNEL:
+        resp = await client.chat_postMessage(channel=NOTIFY_CHANNEL, text=clip(f"<@{NOTIFY_USER}> {message}"))
+        await sessions.set_thread(resp["ts"], target)  # `@neo ...` replies route to the agent
+    else:
+        resp = await client.chat_postMessage(channel=NOTIFY_USER, text=clip(message))
+        await sessions.set_thread(f"dm:{resp['ts']}", target)  # DM replies (see handle_dm)
+
+
+_JUDGING: set = set()  # background "finished" checks, kept referenced until they end
+
+
+async def _judge_finished(client, row: dict, worked: float) -> None:
+    """Ping that an agent finished only if a small model, reading its last message, says the owner
+    needs it. Runs beside the monitor so a slow model never delays other agents' notifications."""
+    try:
+        verdict = await asyncio.to_thread(notify_judge.judge, row.get("title") or "", row.get("repo") or "",
+                                          row.get("last_text") or "", worked)
+        key = f"{row['session']}/{row['pane_id']}"
+        log.info("agent finished %s: notify=%s via %s (%s)", key, verdict.notify, verdict.engine, verdict.reason)
+        if not verdict.notify or pause.is_paused():
+            return
+        row = {**row, "why": verdict.reason if verdict.engine in notify_judge.ENGINES else ""}
+        await _send_agent_notification(client, row, _notification(row, "done"))
+    except Exception:  # noqa: BLE001 - one agent's failure must not stop the monitor
+        log.exception("finished notification failed for %s/%s", row.get("session"), row.get("pane_id"))
+
+
+def _start_judging(client, row: dict, worked: float) -> None:
+    task = asyncio.create_task(_judge_finished(client, dict(row), worked))
+    _JUDGING.add(task)
+    task.add_done_callback(_JUDGING.discard)
 
 
 async def monitor_agents(client) -> None:
@@ -974,6 +1031,7 @@ async def monitor_agents(client) -> None:
                             working_since.pop(key, None)
                         continue
                     message = None
+                    judge_worked: Optional[float] = None  # a finished turn the judge decides about
                     ready = row["status"] in ("idle", "done")
                     # A turn ended: we saw it working, or herdr's change counter moved while we were not
                     # looking (a turn shorter than one poll).
@@ -991,8 +1049,10 @@ async def monitor_agents(client) -> None:
                         if row["asks"]:
                             message = _notification(row, "asks")
                         elif worked >= NOTIFY_MIN_WORK_SECONDS:
-                            message = _notification(row, "done")
+                            judge_worked = worked
                     paused = pause.is_paused()
+                    if judge_worked is not None and not paused:  # paused: "finished" is dropped, as before
+                        _start_judging(client, row, judge_worked)
                     if message and paused:
                         log.info("agent notification for %s held back: notifications paused", key)
                         if row["status"] == "blocked" or row["asks"]:
@@ -1006,13 +1066,7 @@ async def monitor_agents(client) -> None:
                         elif kind == "asks" and ready and row["asks"]:
                             message = _notification(row, "asks")
                     if message:
-                        target = {"runtime": "agent", "session": row["session"], "pane_id": row["pane_id"]}
-                        if NOTIFY_CHANNEL:
-                            resp = await client.chat_postMessage(channel=NOTIFY_CHANNEL, text=clip(f"<@{NOTIFY_USER}> {message}"))
-                            await sessions.set_thread(resp["ts"], target)  # `@neo ...` replies route to the agent
-                        else:
-                            resp = await client.chat_postMessage(channel=NOTIFY_USER, text=clip(message))
-                            await sessions.set_thread(f"dm:{resp['ts']}", target)  # DM replies (see handle_dm)
+                        await _send_agent_notification(client, row, message)
                 except Exception:  # noqa: BLE001 - one agent's failure must not re-notify the others
                     log.exception("agent monitor failed for %s", key)
             for gone in set(held) - set(current):
@@ -1384,6 +1438,8 @@ async def handle_login(client, channel: str, thread_ts: str, user: Optional[str]
                      else f"{owner_name()}'s shared token available" if shared else "not connected")
             rows.append(f"• {label}: {state}")
         slack_status = await asyncio.to_thread(logins.connector_status, account, "slack")
+        if slack_status != "connected" and await asyncio.to_thread(logins.slack_mcp_status, account) == "connected":
+            slack_status = "connected"
         rows.append(f"• Slack: {slack_status} in Claude" if slack_status != "unknown" else "• Slack: could not check Claude connector")
         await say("*Your sign-ins*\n" + "\n".join(rows))
         return
@@ -1462,43 +1518,77 @@ async def nudge_setup(client, user: str) -> None:
 
 
 SLACK_SIGN_INS = JsonStore("slack_sign_ins.json")  # DM ts -> Slack id of a "connect my slack" message
+SLACK_MCP_STARTING = False  # the official plugin uses one fixed localhost callback port
 
 
 async def _slack_sign_in(client, channel: str, thread_ts: Optional[str], user: str, off: bool, say) -> None:
+    global SLACK_MCP_STARTING
+    if user in SIGNING_IN:
+        await say(":hourglass: Your sign-in is still starting; try again shortly.")
+        return
     if off:
         from cos import tokens
-        await asyncio.to_thread(tokens.STORE.update, lambda d: (d.get(user) or {}).pop("_slack", None))
-        await say("Manage or disconnect Slack in your Claude account under Connectors. Any old neo Slack token was removed.")
-        return
-    if accounts.enabled():
-        try:
+        for ts, waiting in list(LOGINS.items()):
+            if waiting.user == user and waiting.tool == "slack-mcp":
+                waiting.stop()
+                LOGINS.pop(ts, None)
+                await _mark_replaced(client, user, ts)
+        if accounts.enabled():
             account = await _account_of(client, user)
-            status = await asyncio.to_thread(logins.connector_status, account, "slack")
-        except (OSError, RuntimeError):
-            status = "unknown"
-        if status == "connected":
-            await say(":white_check_mark: Slack is connected in your Claude account. Ask me to search Slack with Claude.")
-            return
-    else:
-        status = "unknown"
-    if status == "unknown":
-        await say("I couldn't check your Claude Slack connector. Check your own Claude account under Connectors.")
+            await asyncio.to_thread(logins.logout_slack_mcp, account)
+        await asyncio.to_thread(tokens.STORE.update, lambda d: (d.get(user) or {}).pop("_slack", None))
+        LOGIN_STATE.pop(user, None)
+        await say("Slack MCP is disconnected. Manage any separate Claude Slack connector in Claude under Connectors.")
         return
-    await client.chat_postMessage(channel=user, unfurl_links=False, text=(
-        "*Connect Slack to Claude*\n1. Sign in to your own Claude account and open Customize (or Plugins) → Connectors. "
-        "Find Slack and connect your own Slack account.\n2. Make sure neo is signed in to that same Claude account "
-        "(say *connect my claude*). Claude runs can then use your Slack connector. "
-        "Use your own Claude account, not a shared login. Access depends on your role and Claude and Slack workspace settings; "
-        "Slack access may include DMs, depending on the permissions you grant. "
-        "Codex runs can read the conversation they started from."))
-    if not str(channel).startswith(("D", "U")):
-        await say(":envelope_with_arrow: I sent you Slack connection instructions by DM.")
+    if not accounts.enabled():
+        await say("Connecting Slack needs your own neo account on this machine.")
+        return
+    if SLACK_MCP_STARTING or any(waiting.user != user and waiting.tool == "slack-mcp"
+                                 and not waiting.expired() and waiting.proc.poll() is None
+                                 for waiting in LOGINS.values()):
+        await say(":hourglass: Another Slack sign-in is in progress. Try again after it finishes or expires (up to 15 minutes).")
+        return
+    SLACK_MCP_STARTING = True
+    SIGNING_IN.add(user)
+    try:
+        account = await _account_of(client, user)
+        if await asyncio.to_thread(logins.connector_status, account, "slack") == "connected":
+            await say(":white_check_mark: Your Claude Slack connector is connected.")
+            return
+        await asyncio.to_thread(logins.install_slack_plugin, account)
+        if await asyncio.to_thread(logins.slack_mcp_status, account) == "connected":
+            await say(":white_check_mark: Your Slack MCP connection is connected.")
+            return
+        for ts, waiting in list(LOGINS.items()):
+            if waiting.user == user and waiting.tool == "slack-mcp":
+                waiting.stop()
+                LOGINS.pop(ts, None)
+                await _mark_replaced(client, user, ts)
+                try:
+                    await asyncio.to_thread(waiting.proc.wait, timeout=10)
+                except subprocess.TimeoutExpired:
+                    raise RuntimeError("The previous Slack sign-in is still closing; try again shortly") from None
+        login = await asyncio.to_thread(logins.begin_slack_mcp, user, account)
+        try:
+            url, code = await asyncio.to_thread(login.link)
+            await _send_sign_in(client, channel, user, "slack-mcp", login, url, code, say)
+        except Exception:
+            login.stop()
+            raise RuntimeError("Slack sign-in could not be started; please try again") from None
+    finally:
+        SIGNING_IN.discard(user)
+        SLACK_MCP_STARTING = False
 
 
 async def _send_sign_in(client, channel: str, user: str, tool: str, login: logins.Login, url: str,
                         code: Optional[str], say) -> None:
     label = home_tab.TOOL_NAMES.get(tool, tool)
-    if tool in logins.PASTE:
+    if tool == "slack-mcp":
+        text = (f"*Connect your Slack account*\n1. Open <{url}|this link> and authorize with your own Slack account. "
+                "Slack may ask an admin to approve the connection.\n2. After authorization, your browser may show an "
+                "unreachable localhost page. Copy the entire redirect URL from the address bar and reply with it in this "
+                "DM thread. The link expires in 15 minutes.")
+    elif tool in logins.PASTE:
         whose = {"claude": "Claude", "gcloud": "Google"}.get(tool, label)
         text = (f"*Sign in to {label} for your neo workspace*\n1. Open <{url}|this link> and sign in with *your own* {whose} account.\n"
                 "2. Copy the code the page shows you and reply with it *in this thread*.\nThe link works for 15 minutes.")
@@ -1509,9 +1599,10 @@ async def _send_sign_in(client, channel: str, user: str, tool: str, login: login
     dm = await client.chat_postMessage(channel=user, text=text, unfurl_links=False)
     if not channel.startswith(("D", "U")):
         await say(":envelope_with_arrow: I sent you a DM to sign in.")
-    if tool in logins.PASTE:
+    if tool in logins.PASTE or tool == "slack-mcp":
         LOGINS[dm["ts"]] = login
-        SIGN_IN_THREADS.update(lambda d: d.update({dm["ts"]: user}))  # kept after it ends (and across restarts)
+        store = SLACK_SIGN_INS if tool == "slack-mcp" else SIGN_IN_THREADS
+        store.update(lambda d: d.update({dm["ts"]: user}))  # kept after it ends (and across restarts)
         asyncio.create_task(_expire_login(dm["ts"]))
     else:
         asyncio.create_task(_finish_device_login(client, dm["channel"], dm["ts"], login))
@@ -1663,6 +1754,8 @@ async def login_states(client, user: str, fresh: bool = False) -> dict:
         if await asyncio.to_thread(accounts._shared_doppler, account):
             states["doppler"] = "lent"
     states["slack"] = await asyncio.to_thread(logins.connector_status, account, "slack")
+    if states["slack"] != "connected" and await asyncio.to_thread(logins.slack_mcp_status, account) == "connected":
+        states["slack"] = "connected"
     states["sentry"] = await asyncio.to_thread(logins.connector_status, account, "sentry")
     LOGIN_STATE[user] = (time.monotonic() + 600, states)
     return states
@@ -1936,13 +2029,14 @@ async def answer_login(client, channel: str, thread_ts: str, user: str, text: st
     login = LOGINS.get(thread_ts)
     if not login or login.user != user:
         return
-    code = logins.code_from(text)
+    code = logins.slack_redirect_from(text) if login.tool == "slack-mcp" else logins.code_from(text)
     if not code:
         await client.chat_postMessage(channel=channel, thread_ts=thread_ts,
-                                      text="I didn't find a code in that. Reply with just the code the sign-in page shows.")
+                                      text=("Reply with the complete localhost redirect URL from your browser." if login.tool == "slack-mcp"
+                                            else "I didn't find a code in that. Reply with just the code the sign-in page shows."))
         return
     ok, why = await asyncio.to_thread(login.answer, code)
-    if not ok:  # what the CLI said, never the code (it doesn't echo what it reads)
+    if not ok and login.tool != "slack-mcp":  # never log an OAuth redirect or any echoed token
         log.info("%s sign-in for %s: code refused; CLI said: %s", login.tool, user, logins._tail(login.output()))
     if ok:
         LOGINS.pop(thread_ts, None)
@@ -1951,14 +2045,15 @@ async def answer_login(client, channel: str, thread_ts: str, user: str, text: st
         when = people.daily(user, "brief")
         brief = (f" I'll DM you a morning brief at {when[0]:02d}:{when[1]:02d} on work days, from your own mail, "
                  "calendar and Slack (`@neo set my brief off` to stop)." if when and accounts.isolated(user) else "")
-        label = home_tab.TOOL_NAMES.get(login.tool, login.tool)
+        label = "Slack" if login.tool == "slack-mcp" else home_tab.TOOL_NAMES.get(login.tool, login.tool)
         brief = brief if login.tool == "claude" else ""
         await client.chat_postMessage(channel=channel, thread_ts=thread_ts,
                                       text=f":white_check_mark: Signed in to {label}. Your agents use your own account from now on.{brief}")
     else:
         if login.proc.poll() is not None:
             LOGINS.pop(thread_ts, None)
-        await client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=f":x: {why}")
+        await client.chat_postMessage(channel=channel, thread_ts=thread_ts,
+                                      text=":x: Slack authorization did not finish. Say `connect my slack` to try again." if login.tool == "slack-mcp" else f":x: {why}")
 
 
 async def route_apply(req, thread_ts: str):
@@ -2103,7 +2198,13 @@ async def on_a2a_work(ack, body, client) -> None:
     if not await may_use(client, user):
         return
     yes = action["action_id"] == "a2a_work_yes"
-    row = await asyncio.to_thread(broker.approve_work, action["value"], user, yes)
+    try:
+        row = await asyncio.to_thread(broker.approve_work, action["value"], user, yes)
+    except Exception:  # noqa: BLE001 - say so; the task is back to waiting, so the buttons still work
+        log.exception("could not start delegated task %s", action["value"])
+        await client.chat_postEphemeral(channel=body["channel"]["id"], user=user,
+                                        text=":warning: Your neo couldn't start that. Try the button again in a minute.")
+        return
     note = "Already decided." if not row else ":hammer_and_wrench: Your neo is on it." if yes else ":no_entry: Declined."
     kept = [b for b in body["message"].get("blocks", []) if b.get("type") != "actions"]
     await client.chat_update(channel=body["channel"]["id"], ts=body["message"]["ts"], text=note,
@@ -2435,7 +2536,9 @@ async def handle_mention(event: dict, client) -> None:
         except Exception:  # noqa: BLE001 - e.g. a channel neo can't post ephemerals in
             log.info("refused %s: %s", user, why)
         return
-    asyncio.create_task(maybe_onboard(client, user))
+    direct_forward = accounts.enabled() and owner_forward.selected(user, people.role(user))
+    if not direct_forward:
+        asyncio.create_task(maybe_onboard(client, user))
     if event.get("files"):
         await resolve_files(client, event)
     # Reply inside the mention's thread; start a new thread on a top-level mention.
@@ -2453,7 +2556,7 @@ async def handle_mention(event: dict, client) -> None:
              user, channel, thread_ts, req.command, req.engine, req.live)
 
     req = await route_apply(req, thread_ts)
-    if req.command == "run" and not entry and intent.likely(raw):  # "send my brief at 8": about neo, not a task
+    if req.command == "run" and not direct_forward and not entry and intent.likely(raw):  # "send my brief at 8": about neo, not a task
         await _react(client, channel, event["ts"], "eyes")  # seen, while the short check runs
         found = await asyncio.to_thread(intent.classify, raw)
         if found:
@@ -2565,18 +2668,42 @@ async def handle_mention(event: dict, client) -> None:
 
 
 async def resume_live_runs(client) -> None:
-    """After a restart, keep recording every live run that is still open in herdr."""
-    for meta in list_runs(200):
-        if meta.get("runtime") != "herdr" or meta.get("status") in ("closed", "failed"):
-            continue
-        try:
-            if meta.get("slack_thread") and meta.get("slack_channel"):
-                entry = {"run_id": meta["id"], "runtime": "herdr"}
-                await live_for(client, meta["slack_channel"], meta["slack_thread"], entry)
-            else:
-                RESUMED.append(await asyncio.to_thread(InteractiveRun.attach, meta["id"]))
-        except Exception:  # noqa: BLE001 - one broken run must not stop the bot
-            log.exception("could not resume live run %s", meta["id"])
+    """Watch restored agents, including old runs; never close records for absent panes."""
+    pending = [m for m in await asyncio.to_thread(list_runs, 200, include_live=True)
+               if m.get("runtime") == "herdr" and m.get("status") in ("running", "waiting", "blocked")
+               and m.get("herdr_agent")]
+    for attempt in range(40):  # agents may take time to resume after the herdr server starts
+        if not pending:
+            return
+        sessions = {m.get("herdr_session") or "neo" for m in pending}
+        available = {}
+        for session in sessions:
+            try:
+                result = await asyncio.to_thread(Herdr(session).call, "agent", "list", timeout=15)
+                available[session] = {a.get("name"): a for a in result.get("agents", []) if a.get("name")}
+            except (HerdrError, OSError):
+                continue
+        remaining = []
+        for meta in pending:
+            agent = available.get(meta.get("herdr_session") or "neo", {}).get(meta["herdr_agent"])
+            expected = meta.get("session_id")
+            actual = (agent or {}).get("agent_session") or {}
+            if not agent or (expected and (actual.get("kind") != "id" or actual.get("value") != expected)):
+                remaining.append(meta)
+                continue
+            try:
+                if meta.get("slack_thread") and meta.get("slack_channel"):
+                    entry = {"run_id": meta["id"], "runtime": "herdr"}
+                    await live_for(client, meta["slack_channel"], meta["slack_thread"], entry)
+                else:
+                    RESUMED.append(await asyncio.to_thread(InteractiveRun.attach, meta["id"]))
+            except Exception:  # noqa: BLE001 - one broken run must not stop the bot
+                log.exception("could not resume live run %s", meta["id"])
+        pending = remaining
+        if pending and attempt < 39:
+            await asyncio.sleep(3)
+    if pending:
+        log.warning("%d saved live runs were not restored by herdr; leaving their records unchanged", len(pending))
 
 
 def _age_hours(iso: Optional[str]) -> float:
@@ -2703,12 +2830,13 @@ async def main() -> None:
     held = asyncio.create_task(held_scheduler(app.client))  # noqa: F841
     personal = asyncio.create_task(personal_scheduler(app.client)) if accounts.enabled() else None  # noqa: F841
     outbox = asyncio.create_task(broker_outbox(app.client))  # noqa: F841
+    mirror = asyncio.create_task(code_mirror.scheduler()) if code_mirror.enabled() else None  # noqa: F841
     stale = await asyncio.to_thread(logins.stop_orphans)  # sign-ins a previous neo process lost track of
     if stale:
         log.info("stopped %d sign-in(s) left from before the restart", stale)
     chief_jobs = chief.start(app.client, NOTIFY_CHANNEL, NOTIFY_USER, DASHBOARD_URL)  # noqa: F841
     RESUMED.extend(await finish_adopted_slack_runs(app.client))  # hold the tasks so they are not collected
-    await resume_live_runs(app.client)
+    RESUMED.append(asyncio.create_task(resume_live_runs(app.client)))
     SPEAKER.set(None)  # events start as neo; each handler names whose CoS it is working for
     handler = AsyncSocketModeHandler(app, SLACK_APP_TOKEN)
     await handler.start_async()

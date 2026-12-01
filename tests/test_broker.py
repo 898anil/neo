@@ -309,6 +309,31 @@ class DelegatedWorkTest(Base):
         self.assertEqual(note["user"], OWNER)
         self.assertIsNone(broker.approve_work(out["task"], AJAY, True))  # only the owner of that neo decides
 
+    def test_let_my_neo_do_it_starts_the_work(self):
+        out, _ = self.delegate("ask_owner")
+        broker.take_outbox()
+        with patch.object(broker.threading, "Thread") as thread:
+            row = broker.approve_work(out["task"], OWNER, True)
+        self.assertEqual(row["status"], "working")
+        self.assertTrue(row["run"])
+        thread.return_value.start.assert_called_once()
+        self.assertTrue(any(o["user"] == AJAY and "said yes" in o["text"] for o in broker.take_outbox()))
+
+    def test_clicking_yes_twice_starts_the_work_once(self):
+        out, _ = self.delegate("ask_owner")
+        with patch.object(broker.threading, "Thread") as thread:
+            self.assertIsNotNone(broker.approve_work(out["task"], OWNER, True))
+            self.assertIsNone(broker.approve_work(out["task"], OWNER, True))
+            self.assertIsNone(broker.approve_work(out["task"], OWNER, False))
+        self.assertEqual(thread.return_value.start.call_count, 1)
+
+    def test_work_that_fails_to_start_can_be_approved_again(self):
+        out, _ = self.delegate("ask_owner")
+        with patch.object(broker, "start_work", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                broker.approve_work(out["task"], OWNER, True)
+        self.assertEqual(broker._task(out["task"])["status"], "waiting_owner")
+
     def test_finishing_tells_both_and_the_askers_neo_gets_a_turn(self):
         out, _ = self.delegate("accept")
         work = Run.create("claude", "x", str(self.dir), "full", source="a2a", extra={"kind": "a2a-work"})
@@ -394,6 +419,157 @@ class SlackReadTest(Base):
 
     def test_the_charter_mentions_it(self):
         self.assertIn("neo-slack history", broker.charter(AJAY))
+        self.assertIn("neo-slack upload", broker.charter(AJAY))
+
+
+class SlackUploadTest(Base):
+    """neo-slack upload posts a file from the run into the thread the run came from, through neo's bot."""
+
+    def setUp(self):
+        super().setUp()
+        from cos import server
+        linux = patch.object(server, "LINUX", False)  # the uid check has its own test below
+        linux.start()
+        self.addCleanup(linux.stop)
+
+    def upload_handler(self, run, body=b"video-bytes", token=None, name="demo.mp4", extra_headers=None):
+        from urllib.parse import quote
+        headers = {"Content-Type": "application/octet-stream", "X-Neo-Run": run.id,
+                   "X-Neo-Token": broker.token(run.id) if token is None else token,
+                   "X-Neo-Filename": quote(name), "X-Neo-Title": quote("Demo v1"), **(extra_headers or {})}
+        return ServerTrustTest.handler(self, path="/api/a2a/upload", headers=headers, body=body)
+
+    def test_posts_into_the_runs_own_thread(self):
+        from cos import slackread
+        run = self.run_of(AJAY)
+        h = self.upload_handler(run)
+        with patch.object(slackread, "upload", return_value={"id": "F1", "permalink": "https://x/F1"}) as up:
+            h._a2a_upload()
+        self.assertEqual(h.errors[-1], (200, {"status": "ok", "id": "F1", "permalink": "https://x/F1"}))
+        up.assert_called_once_with("C1", "1.1", "demo.mp4", b"video-bytes", "Demo v1")
+
+    def test_a_wrong_token_is_refused_before_reading_the_body(self):
+        from cos import slackread
+        run = self.run_of(AJAY)
+        h = self.upload_handler(run, token="nope")
+        with patch.object(slackread, "upload") as up:
+            h._a2a_upload()
+        self.assertEqual(h.errors[-1][0], 403)
+        up.assert_not_called()
+        self.assertEqual(h.rfile.tell(), 0)
+
+    def test_an_ended_run_cant_upload(self):
+        from cos import slackread
+        run = self.run_of(AJAY)
+        run.update_meta(status="done")
+        h = self.upload_handler(run)
+        with patch.object(slackread, "upload") as up:
+            h._a2a_upload()
+        self.assertEqual(h.errors[-1][0], 403)
+        up.assert_not_called()
+
+    def test_another_accounts_process_cant_use_the_token(self):
+        from cos import server, slackread
+        run = self.run_of(AJAY, account="neo-ajay")
+        h = self.upload_handler(run)
+        h._peer_uid = lambda: 999999
+        with patch.object(server, "LINUX", True), patch.object(server, "account_uid", return_value=1035), \
+                patch.object(slackread, "upload") as up:
+            h._a2a_upload()
+        self.assertEqual(h.errors[-1][0], 403)
+        up.assert_not_called()
+
+    def test_a_task_not_from_slack_has_nowhere_to_post(self):
+        from cos import slackread
+        run = Run.create("claude", "x", str(self.dir), "full", source="dashboard", extra={"slack_user": AJAY})
+        h = self.upload_handler(run)
+        with patch.object(slackread, "upload") as up:
+            h._a2a_upload()
+        self.assertEqual(h.errors[-1][1]["status"], "refused")
+        up.assert_not_called()
+
+    def test_a_run_answering_another_neo_cant_post(self):
+        from cos import slackread
+        run = self.run_of(AJAY, kind="a2a-answer")
+        h = self.upload_handler(run)
+        with patch.object(slackread, "upload") as up:
+            h._a2a_upload()
+        self.assertEqual(h.errors[-1][1]["status"], "refused")
+        up.assert_not_called()
+
+    def test_too_big_or_empty_is_refused(self):
+        from cos import server, slackread
+        run = self.run_of(AJAY)
+        for length in ("0", str(server.MAX_UPLOAD + 1)):
+            h = self.upload_handler(run, extra_headers={"Content-Length": length})
+            del h.headers["Content-Length"]
+            h.headers["Content-Length"] = length
+            with patch.object(slackread, "upload") as up:
+                h._a2a_upload()
+            self.assertEqual(h.errors[-1][0], 413 if length != "0" else 400)
+            up.assert_not_called()
+
+    def test_the_file_name_cant_carry_a_path(self):
+        from cos import slackread
+        run = self.run_of(AJAY)
+        h = self.upload_handler(run, name="../../etc/passwd")
+        with patch.object(slackread, "upload", return_value={"id": "F1", "permalink": ""}) as up:
+            h._a2a_upload()
+        self.assertEqual(up.call_args[0][2], "passwd")
+
+    def test_only_a_few_uploads_at_once(self):
+        from cos import server, slackread
+        run = self.run_of(AJAY)
+        server.UPLOADS.acquire()
+        server.UPLOADS.acquire()
+        try:
+            h = self.upload_handler(run)
+            with patch.object(slackread, "upload") as up:
+                h._a2a_upload()
+            self.assertEqual(h.errors[-1][0], 503)
+            up.assert_not_called()
+            self.assertEqual(h.rfile.tell(), 0)
+        finally:
+            server.UPLOADS.release()
+            server.UPLOADS.release()
+
+    def test_the_cli_hears_why_before_sending_bytes(self):
+        run = self.run_of(AJAY, kind="a2a-answer")
+        h = ServerTrustTest.handler(self, body=b"{}")
+        h._slack_read(run.meta(), {"slack": "upload-check"})
+        self.assertIn("answering another neo", h.errors[-1][1]["text"])
+        h._slack_read(self.run_of(AJAY).meta(), {"slack": "upload-check"})
+        self.assertEqual(h.errors[-1][1], {"status": "ok"})
+
+    def test_slackread_upload_uses_the_external_upload_flow(self):
+        from cos import slackread
+        calls = []
+
+        def fake_post(method, data=None, **params):
+            calls.append((method, params))
+            if method == "files.getUploadURLExternal":
+                return {"ok": True, "upload_url": "https://files.slack.com/upload/v1/abc", "file_id": "F9"}
+            return {"ok": True, "files": [{"id": "F9", "permalink": "https://x/F9"}]}
+
+        with patch.object(slackread, "_post", side_effect=fake_post), \
+                patch.object(slackread, "_put_bytes") as put, patch.object(slackread, "TOKEN", "xoxb"):
+            out = slackread.upload("C1", "1.1", "demo.mp4", b"abc", "Demo")
+        self.assertEqual(out, {"id": "F9", "permalink": "https://x/F9"})
+        self.assertEqual(calls[0], ("files.getUploadURLExternal", {"filename": "demo.mp4", "length": 3}))
+        put.assert_called_once_with("https://files.slack.com/upload/v1/abc", b"abc")
+        method, params = calls[1]
+        self.assertEqual(method, "files.completeUploadExternal")
+        self.assertEqual(params["channel_id"], "C1")
+        self.assertEqual(params["thread_ts"], "1.1")
+        self.assertIn('"F9"', params["files"])
+
+    def test_slackread_upload_only_sends_bytes_to_slack(self):
+        from cos import slackread
+        with patch.object(slackread, "_post", return_value={"ok": True, "upload_url": "https://evil.example/x", "file_id": "F9"}), \
+                patch.object(slackread, "_put_bytes") as put, patch.object(slackread, "TOKEN", "xoxb"):
+            with self.assertRaises(RuntimeError):
+                slackread.upload("C1", "1.1", "demo.mp4", b"abc", "Demo")
+        put.assert_not_called()
 
 
 class WorkLimitsTest(Base):
@@ -455,3 +631,33 @@ class PromptTest(Base):
         text = broker.charter(AJAY)
         self.assertIn("don't rephrase it", text)
         self.assertIn("which neo you asked", text)
+
+
+class NeoSlackUploadEndToEndTest(Base):
+    """The real neo-slack script against a real neo server: the file reaches the run's thread."""
+
+    def test_upload_through_the_cli(self):
+        import threading
+        from http.server import ThreadingHTTPServer
+        from cos import server, slackread
+        run = self.run_of(AJAY)
+        httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.Handler)
+        threading.Thread(target=httpd.serve_forever, daemon=True).start()
+        self.addCleanup(httpd.shutdown)
+        video = self.dir / "demo v1.mp4"
+        video.write_bytes(b"\x00\x01video" * 1000)
+        got = []
+        env = {**os.environ, "NEO_A2A_URL": f"http://127.0.0.1:{httpd.server_address[1]}",
+               "NEO_A2A_TOKEN": broker.token(run.id), "NEO_RUN_ID": run.id}
+        with patch.object(server, "LINUX", False), \
+                patch.object(slackread, "upload", side_effect=lambda *a: got.append(a) or {"id": "F1", "permalink": "https://x/F1"}):
+            out = subprocess.run([sys.executable, "-I", str(ROOT / "deploy/linux/neo-slack"), "upload", str(video),
+                                  "--title", "Demo v1"], env=env, capture_output=True, text=True, timeout=30)
+            bad = subprocess.run([sys.executable, "-I", str(ROOT / "deploy/linux/neo-slack"), "upload", str(video)],
+                                 env={**env, "NEO_A2A_TOKEN": "forged"}, capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.assertIn("https://x/F1", out.stdout)
+        self.assertEqual(got, [("C1", "1.1", "demo v1.mp4", video.read_bytes(), "Demo v1")])
+        self.assertEqual(bad.returncode, 1)
+        self.assertIn("not a run of mine", bad.stdout)
+        self.assertEqual(len(got), 1)

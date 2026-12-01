@@ -3,9 +3,10 @@
 
     neo-slack history [--limit 200] [--before <ts>]   latest messages, oldest first
     neo-slack thread <ts>                             one thread
-    neo-slack file <file id> [<save as>]                                        save a file into the current folder
+    neo-slack file <file id> [<save as>]              save a file into the current folder
+    neo-slack upload <file> [--title "..."]           post a file you made into the thread the task came from (up to 100 MB)
 
-Only the conversation the task came from. For broader access use Claude's Slack connector.
+Only the conversation the task came from; upload posts through neo's bot. For broader access use Claude's Slack connector.
 """
 
 import argparse
@@ -14,7 +15,10 @@ import json
 import os
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
+
+MAX_UPLOAD = 100 * 1024 * 1024
 
 
 def call(body: dict) -> dict:
@@ -26,6 +30,37 @@ def call(body: dict) -> dict:
                                  headers={"Content-Type": "application/json", "X-Neo-Token": token})
     try:
         with urllib.request.urlopen(req, timeout=120) as resp:
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        print(f"neo-slack refused: {exc.read().decode(errors='replace')[:300]}")
+        sys.exit(1)
+    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        print(f"neo-slack couldn't reach neo: {exc}")
+        sys.exit(1)
+
+
+def upload(path: str, title: str) -> dict:
+    url, token, run_id = (os.environ.get(k, "") for k in ("NEO_A2A_URL", "NEO_A2A_TOKEN", "NEO_RUN_ID"))
+    if not (url and token and run_id):
+        print("neo-slack only works inside a run neo started from Slack.")
+        sys.exit(2)
+    if not os.path.isfile(path):
+        print(f"neo-slack: no file at {path}")
+        sys.exit(2)
+    size = os.path.getsize(path)
+    if size <= 0 or size > MAX_UPLOAD:
+        print(f"neo-slack: {path} is {size} bytes; it must be between 1 byte and {MAX_UPLOAD // (1024 * 1024)} MB")
+        sys.exit(2)
+    check = call({"slack": "upload-check"})  # the reason neo would refuse, before sending the bytes
+    if check.get("status") != "ok":
+        return check
+    with open(path, "rb") as fh:
+        data = fh.read()
+    headers = {"Content-Type": "application/octet-stream", "X-Neo-Token": token, "X-Neo-Run": run_id,
+               "X-Neo-Filename": urllib.parse.quote(os.path.basename(path)), "X-Neo-Title": urllib.parse.quote(title or "")}
+    req = urllib.request.Request(f"{url}/api/a2a/upload", data=data, method="POST", headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=600) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError as exc:
         print(f"neo-slack refused: {exc.read().decode(errors='replace')[:300]}")
@@ -58,7 +93,17 @@ def main() -> int:
     f = sub.add_parser("file")
     f.add_argument("file_id")
     f.add_argument("save_as", nargs="?")
+    u = sub.add_parser("upload")
+    u.add_argument("path")
+    u.add_argument("--title", default="")
     args = parser.parse_args()
+    if args.what == "upload":
+        out = upload(args.path, args.title)
+        if out.get("status") != "ok":
+            print(out.get("text", "refused"))
+            return 3
+        print(f"posted {os.path.basename(args.path)} to the thread {out.get('permalink') or ''}".rstrip())
+        return 0
     if args.what == "history":
         out = call({"slack": "history", "limit": args.limit, "before": args.before, "channel": args.channel})
     elif args.what == "thread":

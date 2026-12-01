@@ -183,10 +183,14 @@ def cwd_for(account: str, requested: Optional[str]) -> str:
 
 def brief(account: str) -> str:
     """What a run in a person's account is told about where it is."""
+    from . import code_mirror
+
     return ("## Where you run\n"
             f"- You run as the Linux account `{account}`, the asker's own, with home `{home(account)}`. "
             "Work in `~/code`; clone what you need there (`gh repo clone <owner>/<repo>`). "
-            "Other people's folders and neo's own files are not readable from here.")
+            "Other people's folders and neo's own files are not readable from here."
+            + ("\n\n" + code if (code := code_mirror.github_brief()) else "")
+            + ("\n" + mirror if (mirror := code_mirror.brief()) else ""))
 
 
 def shared_logins(role: str = "full") -> dict:
@@ -207,6 +211,8 @@ def spec(meta: dict, argv: list[str], env: dict, files: dict) -> dict:
     the run's own variables pass (never the bot's Slack tokens), plus names in NEO_ACCOUNT_ENV.
     meta "lend" False: nothing of the owner's is lent (a personal brief must read the person's own
     mail and calendar, or nothing)."""
+    from . import code_mirror
+
     lend = meta.get("lend", True)  # True, False, or "claude": the model only (a CoS answering someone else)
     extra = [k.strip() for k in os.environ.get("NEO_ACCOUNT_ENV", "").split(",") if k.strip()] if lend is True else []
     shared = shared_logins(meta.get("role") or "full") if lend else {}
@@ -237,7 +243,9 @@ def spec(meta: dict, argv: list[str], env: dict, files: dict) -> dict:
             "shared": shared,
             # the person's own tool tokens (cos/tokens.py), never to a run answering someone else
             "tokens": own_tokens,
-            "git_name": meta.get("git_name") or "", "git_email": meta.get("git_email") or ""}
+            "git_name": meta.get("git_name") or "", "git_email": meta.get("git_email") or "",
+            # neo-run brings ~/code's read-only copies up to date when this account has no GitHub (cos/code_mirror.py)
+            "code_mirror": bool(lend is True and meta.get("role") != "blocked" and code_mirror.enabled())}
 
 
 def _shared_doppler(account: str) -> str:

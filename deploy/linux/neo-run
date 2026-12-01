@@ -17,6 +17,8 @@ spec on that pipe, never on the command line or on disk:
     shared    the owner's logins, used only for what this account has not logged in to itself:
               claude_token, gh_token, openai_key
     git_name, git_email   commit identity when this account has none of its own
+    code_mirror  true: with no GitHub login (own or lent), bring ~/code's read-only copies of the team's
+              repos up to date from neo's mirrors in /srv/neo-code, in a process of its own (sync_code)
     tty       true for a live agent in a herdr pane (cos/interactive.py), started with `exec` so no shell of
               neo's is left in it: the engine gets its own process group, in the pane's session, and the
               terminal (keys, resizes, Ctrl-C reach it alone; herdr sees it as the pane's foreground job)
@@ -51,6 +53,7 @@ from pathlib import Path
 ENGINES = ("claude", "codex")
 SIGN_INS = {  # other tools only sign the account in or out, exactly as neo asks (cos/logins.py ARGV)
     "gh": (("auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"),
+           ("auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web", "--scopes", "workflow"),
            ("auth", "status", "--hostname", "github.com"),
            ("auth", "logout", "--hostname", "github.com")),
     "gcloud": (("auth", "login", "--no-launch-browser", "--update-adc"),
@@ -133,12 +136,30 @@ def clean_env(given: dict) -> dict:
     return out
 
 
+def _json_file(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def own_logins(home: Path) -> dict:
-    """Which tools this account has logged in to itself."""
+    """Which tools this account has logged in to itself: a login in the file, not just the file. Claude
+    writes .credentials.json for a connector's sign-in (mcpOAuth) without being logged in itself, and
+    counting that as a login stopped the owner's from being lent."""
+    claude = _json_file(home / ".claude" / ".credentials.json").get("claudeAiOauth") or {}
+    codex = _json_file(home / ".codex" / "auth.json")
+    tokens = codex.get("tokens") or {}
+    try:
+        hosts = (home / ".config" / "gh" / "hosts.yml").read_text()
+    except OSError:
+        hosts = ""
     return {
-        "claude": (home / ".claude" / ".credentials.json").is_file(),
-        "gh": (home / ".config" / "gh" / "hosts.yml").is_file(),
-        "codex": (home / ".codex" / "auth.json").is_file(),
+        "claude": isinstance(claude, dict) and bool(claude.get("accessToken") or claude.get("refreshToken")),
+        "gh": bool(re.search(r"^\s*oauth_token:\s*\S", hosts, re.M)),
+        "codex": bool(codex.get("OPENAI_API_KEY"))
+                 or (isinstance(tokens, dict) and bool(tokens.get("access_token") or tokens.get("refresh_token"))),
     }
 
 
@@ -188,6 +209,105 @@ def git_identity_env(home: Path, name: str, email: str) -> dict:
     if email:
         env["GIT_AUTHOR_EMAIL"] = env["GIT_COMMITTER_EMAIL"] = email
     return env
+
+
+CODE_MIRROR = Path("/srv/neo-code")  # the team's repos, mirrored by neo (cos/code_mirror.py)
+MIRROR_MARK = "neo-mirror"  # in a copy's .git: neo made it, so neo may update it
+MIRROR_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
+MIRROR_TMP = ".neo-tmp-"  # a copy being made, in ~/code; renamed into place once complete
+MIRROR_TEST_ENV: dict = {}  # tests only: GIT_TEST_ASSUME_DIFFERENT_OWNER, to see git's ownership check
+
+
+def mirror_git(home: Path, *args: str, timeout: int = 120) -> subprocess.CompletedProcess:
+    """git as this account. The mirrors belong to neo, so git refuses them unless they are named in
+    safe.directory, which only a global config can carry to the upload-pack a local clone or fetch starts:
+    GIT_CONFIG_GLOBAL is a file of this account's own naming exactly the mirrors (write_safe_config)."""
+    env = {"HOME": str(home), "PATH": PATH, "LANG": "C.UTF-8", "GIT_TERMINAL_PROMPT": "0",
+           "GIT_CONFIG_GLOBAL": str(home / ".cache" / "neo-mirror.gitconfig"), **MIRROR_TEST_ENV}
+    return subprocess.run(["git", *args], capture_output=True, text=True, timeout=timeout, env=env,
+                          stdin=subprocess.DEVNULL)
+
+
+def mirrors() -> list:
+    """(name, mirror, default branch) for each mirror neo has synced."""
+    out = []
+    try:
+        found = sorted(CODE_MIRROR.glob("*.git"))
+    except OSError:
+        return out
+    for src in found:
+        name = src.name[:-4]
+        try:
+            branch = str(json.loads((src / "neo-synced.json").read_text()).get("branch") or "")
+        except (OSError, ValueError, AttributeError):
+            continue  # not synced yet
+        if MIRROR_NAME.match(name) and MIRROR_NAME.match(branch) and not src.is_symlink():
+            out.append((name, src, branch))
+    return out
+
+
+def sync_code(home: Path) -> list:
+    """~/code/<repo> for each mirror: cloned on first use (objects borrowed from the mirror, so only the
+    files are written), later fetched and fast-forwarded when it is neo's copy, on the default branch, with
+    nothing uncommitted. A folder this account made itself is left alone. One sync per account at a time;
+    a copy appears only once complete. Returns what changed."""
+    cache = home / ".cache"
+    cache.mkdir(parents=True, exist_ok=True, mode=0o700)
+    lock = open(cache / "neo-mirror.lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        lock.close()
+        return []  # another run is syncing
+    done = []
+    try:
+        found = mirrors()
+        code = home / "code"
+        (cache / "neo-mirror.gitconfig").write_text(  # each mirror, and our copy of it, by exact path
+            "[safe]\n" + "".join(f"\tdirectory = {src}\n\tdirectory = {code / name}\n" for name, src, _ in found))
+        for left in code.glob(MIRROR_TMP + "*"):  # a clone that was stopped part way
+            shutil.rmtree(left, ignore_errors=True)
+        for name, src, branch in found:
+            dest = code / name
+            try:
+                if not dest.exists() and not dest.is_symlink():
+                    tmp = code / f"{MIRROR_TMP}{name}-{os.getpid()}"
+                    got = mirror_git(home, "clone", "--quiet", "--shared", "--branch", branch, str(src), str(tmp),
+                                     timeout=1200)
+                    if got.returncode == 0:
+                        (tmp / ".git" / MIRROR_MARK).write_text(str(src) + "\n")
+                        os.rename(tmp, dest)
+                        done.append(f"{name}: cloned")
+                    else:
+                        done.append(f"{name}: clone failed ({got.stderr.strip()[-200:]})")
+                    shutil.rmtree(tmp, ignore_errors=True)
+                    continue
+                if dest.is_symlink() or not (dest / ".git" / MIRROR_MARK).is_file():
+                    continue  # their own folder
+                if mirror_git(home, "-C", str(dest), "fetch", "--quiet", "--prune", "origin").returncode:
+                    done.append(f"{name}: fetch failed")
+                    continue
+                on = mirror_git(home, "-C", str(dest), "symbolic-ref", "--quiet", "--short", "HEAD").stdout.strip()
+                dirty = mirror_git(home, "-C", str(dest), "status", "--porcelain").stdout.strip()
+                if on == branch and not dirty and mirror_git(
+                        home, "-C", str(dest), "merge", "--quiet", "--ff-only", f"origin/{branch}", timeout=600).returncode == 0:
+                    done.append(f"{name}: up to date")
+            except (OSError, subprocess.SubprocessError) as exc:
+                done.append(f"{name}: {type(exc).__name__}")
+    finally:
+        lock.close()
+    return done
+
+
+def start_code_sync() -> None:
+    """sync_code in a process of its own, detached from this run: the engine starts at once, and a stop or
+    the run's end doesn't cut a clone short. Its output goes nowhere (nothing of the run's is held open)."""
+    try:
+        subprocess.Popen([sys.executable, "-I", os.path.abspath(__file__), "--sync-code"], cwd="/",
+                         env={"PATH": PATH, "LANG": "C.UTF-8"}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
+    except OSError as exc:
+        say(f"code copies not synced: {exc}")
 
 
 STALE_SECONDS = 86400  # a folder with no owner recorded is left this long
@@ -504,11 +624,17 @@ def fill(argv: list, paths: dict) -> list:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--spec-fd", type=int, required=True)
+    parser.add_argument("--spec-fd", type=int)
+    parser.add_argument("--sync-code", action="store_true", help=argparse.SUPPRESS)  # start_code_sync's own process
     args = parser.parse_args()
     not_dumpable()
     os.umask(0o077)
     home = account_home()
+    if args.sync_code:
+        sync_code(home)
+        return 0
+    if args.spec_fd is None:
+        fail("--spec-fd is required")
     spec = read_spec(args.spec_fd)
     if "log_fd" in spec:  # a live agent's pane: our own messages also go where neo can show them
         LOG.append(fd_spec(spec, "log_fd", {args.spec_fd}))
@@ -517,12 +643,17 @@ def main() -> int:
     (home / "code").mkdir(exist_ok=True, mode=0o700)
     tmp = home / ".cache" / "tmp"  # their own, not the /tmp every account shares
     tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
+    logins, used = login_env(home, spec.get("shared"))
+    if spec.get("code_mirror") is True and used["gh"] == "none" and os.path.basename(str(spec["argv"][0])) in ENGINES:
+        start_code_sync()
     cwd = resolve_cwd(home, spec.get("cwd") or "")
+    if not cwd.is_dir() and spec.get("code_mirror") is True and cwd.parent == home / "code" \
+            and (CODE_MIRROR / f"{cwd.name}.git").is_dir():
+        cwd = home / "code"  # a copy being made for the first time (start_code_sync): start beside it
     if not cwd.is_dir():
         fail(f"no such folder: {cwd}")
     env = {"HOME": str(home), "USER": home.name, "LOGNAME": home.name, "PATH": PATH,
            "LANG": "C.UTF-8", "TMPDIR": str(tmp), **(tty_env() if tty else {}), **clean_env(spec.get("env"))}
-    logins, used = login_env(home, spec.get("shared"))
     env.update(logins)
     env.update(token_env(spec.get("tokens")))
     env.update(git_identity_env(home, str(spec.get("git_name") or ""), str(spec.get("git_email") or "")))

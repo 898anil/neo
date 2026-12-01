@@ -14,6 +14,7 @@ from typing import Optional
 TOKEN: Optional[str] = None  # set by app.py
 MAX_MESSAGES = 300
 MAX_FILE_BYTES = 20 * 1024 * 1024
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024  # neo-slack upload (a rendered video is ~15 MB)
 _names: dict[str, str] = {}
 
 
@@ -102,3 +103,43 @@ def file(channel: Optional[str], file_id: str, token: Optional[str] = None) -> t
     url = info.get("url_private_download") or info.get("url_private")
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token or TOKEN}"})
     return info.get("name") or file_id, urllib.request.urlopen(req, timeout=60).read(MAX_FILE_BYTES + 1)[:MAX_FILE_BYTES]
+
+
+def _post(method: str, token: Optional[str] = None, **params) -> dict:
+    """A form-encoded Slack Web API POST with neo's bot (or the given token)."""
+    token = token or TOKEN
+    if not token:
+        raise RuntimeError("neo's Slack connection isn't available here")
+    body = urllib.parse.urlencode({k: v for k, v in params.items() if v is not None}).encode()
+    req = urllib.request.Request(f"https://slack.com/api/{method}", data=body, method="POST",
+                                 headers={"Authorization": f"Bearer {token}",
+                                          "Content-Type": "application/x-www-form-urlencoded"})
+    data = json.loads(urllib.request.urlopen(req, timeout=30).read())
+    if not data.get("ok"):
+        raise RuntimeError(f"Slack said: {data.get('error')}")
+    return data
+
+
+def _put_bytes(url: str, data: bytes) -> None:
+    req = urllib.request.Request(url, data=data, method="POST", headers={"Content-Type": "application/octet-stream"})
+    with urllib.request.urlopen(req, timeout=300) as resp:
+        if resp.status != 200:
+            raise RuntimeError(f"Slack's upload server said {resp.status}")
+
+
+def upload(channel: str, thread_ts: Optional[str], name: str, data: bytes, title: Optional[str] = None) -> dict:
+    """Post a file into a conversation (a thread when thread_ts is given) with neo's bot, through Slack's
+    external upload flow (what files_upload_v2 does). {"id", "permalink"} of the posted file."""
+    if not data:
+        raise ValueError("the file is empty")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise ValueError(f"the file is over {MAX_UPLOAD_BYTES // (1024 * 1024)} MB")
+    slot = _post("files.getUploadURLExternal", filename=name, length=len(data))
+    url, file_id = str(slot.get("upload_url") or ""), slot.get("file_id")
+    if not url.startswith("https://files.slack.com/") or not file_id:
+        raise RuntimeError("Slack didn't give an upload address")
+    _put_bytes(url, data)
+    done = _post("files.completeUploadExternal", channel_id=channel, thread_ts=thread_ts or None,
+                 files=json.dumps([{"id": file_id, "title": title or name}]))
+    posted = (done.get("files") or [{}])[0]
+    return {"id": posted.get("id") or file_id, "permalink": posted.get("permalink") or ""}

@@ -35,8 +35,10 @@ import errno
 import gzip
 import hashlib
 import hmac
+import http.client
 import ipaddress
 import json
+import logging
 import os
 import re
 import subprocess
@@ -53,6 +55,7 @@ from .herdr import HerdrError
 from .runner import ENGINES, TERMINAL, Run, list_runs, valid_run_id
 
 LINUX = os.path.exists("/proc/net/tcp")
+log = logging.getLogger(__name__)
 LOGIN_CONTINUE = (b"<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'>"
                   b"<title>neo</title><body style='font:16px system-ui;max-width:32rem;margin:15vh auto;padding:0 16px'>"
                   b"<h2>Open your neo dashboard</h2><p>This signs this browser in as you for a week.</p>"
@@ -102,6 +105,8 @@ def account_uid(account):
 
 STATIC = Path(__file__).resolve().parent / "static"
 MAX_BODY = 200_000
+MAX_UPLOAD = 100 * 1024 * 1024  # neo-slack upload: raw file bytes, its own limit (cos/slackread.py)
+UPLOADS = threading.BoundedSemaphore(2)  # each upload holds its file in memory: a few at a time, not a flood
 POLL_SECONDS = 0.25
 HEARTBEAT_SECONDS = 15
 
@@ -403,6 +408,15 @@ def do_recommendation(key: str) -> dict:
     raise LookupError("unknown item")
 
 
+def upload_refusal(meta: dict) -> str | None:
+    """Why this run can't post a file to Slack (neo-slack upload), or None when it can."""
+    if not meta.get("slack_channel"):
+        return "This task didn't start in Slack, so there's no thread to post to."
+    if is_a2a(meta):
+        return "A run answering another neo can't post files; describe the file in your answer instead."
+    return None
+
+
 class Handler(BaseHTTPRequestHandler):
     timeout = 60
     server_version = "cos/0.1"
@@ -580,8 +594,35 @@ class Handler(BaseHTTPRequestHandler):
 
     # ------------------------------------------------------------------ verbs
 
+    def _avatar(self, name: str, *, head: bool = False):
+        from . import robot_avatar
+        body = robot_avatar.read(name[:-4]) if name.endswith(".png") else None
+        if body is None:
+            if head:
+                self.send_response(HTTPStatus.NOT_FOUND)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            return self._error(HTTPStatus.NOT_FOUND, "avatar not found")
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "public, max-age=86400")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        if not head:
+            self.wfile.write(body)
+
+    def do_HEAD(self):
+        parts = self._route()
+        if len(parts) == 2 and parts[0] == "neo-avatar":
+            return self._avatar(parts[1], head=True)
+        return self.send_error(HTTPStatus.METHOD_NOT_ALLOWED)
+
     def do_GET(self):
         parts = self._route()
+        if len(parts) == 2 and parts[0] == "neo-avatar":
+            return self._avatar(parts[1])
         if len(parts) == 1 and parts[0] in PUBLIC_FILES:
             # App icon and manifest: harmless, and fetched by the phone without cookies.
             return self._static(parts[0], PUBLIC_FILES[parts[0]])
@@ -619,7 +660,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({**info, "events": events})
         if parts == ["api", "memory"]:
             from . import autonomy, learn
-            return self._json({"dir": str(learn.memory_dir()), "files": learn.all_files(), "review": autonomy.view()})
+            return self._json({"dir": str(learn.memory_dir()), "files": learn.all_files(everyone=False), "review": autonomy.view()})
         if parts == ["api", "usage"]:
             from .runner import usage_summary
 
@@ -751,24 +792,88 @@ class Handler(BaseHTTPRequestHandler):
             return meta.get("slack_user") == viewer and not is_a2a(meta)
         return False
 
+    def _a2a_local(self) -> bool:
+        """A run's tools (neo-ask, neo-slack) reach neo only from this machine, never through Tailscale."""
+        if not self._local_host() or "Tailscale-User-Login" in self.headers or self.headers.get("Tailscale-Funnel-Request"):
+            self._error(HTTPStatus.FORBIDDEN, "neo-ask works from this machine only")
+            return False
+        return True
+
+    def _a2a_run(self, run_id: str) -> dict | None:
+        """The meta of the live run this request proves it is (its token, from its own account), or None
+        after refusing. Who asks is the run's person, never what the request claims."""
+        from . import broker
+
+        if not valid_run_id(run_id) or not broker.verify(run_id, str(self.headers.get("X-Neo-Token") or "")):
+            self._error(HTTPStatus.FORBIDDEN, "not a run of mine")
+            return None
+        meta = Run(run_id).meta()
+        if meta.get("status") not in ("queued", "running"):
+            self._error(HTTPStatus.FORBIDDEN, "that run has ended")  # a leaked token dies with its run
+            return None
+        if LINUX and self._peer_uid() != account_uid(meta.get("account")):
+            self._error(HTTPStatus.FORBIDDEN, "not from that run's account")
+            return None
+        return meta
+
+    def _a2a_upload(self):
+        """neo-slack upload: post a file the run made into the Slack thread the run came from, with neo's bot.
+        The bytes come in the body (neo can't read another account's files); the run is checked before
+        any of them are read."""
+        from . import slackread
+
+        if not self._a2a_local():
+            return None
+        meta = self._a2a_run(str(self.headers.get("X-Neo-Run") or ""))
+        if meta is None:
+            return None
+        refusal = upload_refusal(meta)
+        if refusal:
+            return self._json({"status": "refused", "text": refusal})
+        channel = meta["slack_channel"]
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return self._error(HTTPStatus.BAD_REQUEST, "empty upload")
+        if length > MAX_UPLOAD:
+            return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, f"files over {MAX_UPLOAD // (1024 * 1024)} MB can't be posted")
+        name = os.path.basename(unquote(str(self.headers.get("X-Neo-Filename") or "")).replace("\\", "/")).strip()[:255]
+        name = name or "file"
+        title = unquote(str(self.headers.get("X-Neo-Title") or "")).strip()[:200] or None
+        if not UPLOADS.acquire(blocking=False):
+            return self._error(HTTPStatus.SERVICE_UNAVAILABLE, "neo is posting other files right now; try again in a minute")
+        try:
+            data = self.rfile.read(length)
+            if len(data) != length:
+                return self._error(HTTPStatus.BAD_REQUEST, "upload cut short")
+            posted = slackread.upload(channel, meta.get("slack_thread"), name, data, title)
+        except (RuntimeError, ValueError, OSError, http.client.HTTPException) as exc:
+            return self._json({"status": "refused", "text": str(exc)})
+        finally:
+            UPLOADS.release()
+        log.info("neo-slack upload: run %s posted %s (%d bytes) to %s/%s", meta.get("id"), name, length, channel,
+                 meta.get("slack_thread"))
+        return self._json({"status": "ok", **posted})
+
     def _a2a_ask(self):
         """neo-ask: one CoS asks another (cos/broker.py). Its own auth: the asking run's token, from the
         local machine only; who asks is the run's person, never what the request claims."""
         from . import broker
 
-        if not self._local_host() or "Tailscale-User-Login" in self.headers or self.headers.get("Tailscale-Funnel-Request"):
-            return self._error(HTTPStatus.FORBIDDEN, "neo-ask works from this machine only")
+        if not self._a2a_local():
+            return None
         body = self._read_json() or {}
         run_id = str(body.get("run_id") or "")
-        if not valid_run_id(run_id) or not broker.verify(run_id, str(self.headers.get("X-Neo-Token") or "")):
-            return self._error(HTTPStatus.FORBIDDEN, "not a run of mine")
-        meta = Run(run_id).meta()
-        if meta.get("status") not in ("queued", "running"):
-            return self._error(HTTPStatus.FORBIDDEN, "that run has ended")  # a leaked token dies with its run
-        if LINUX and self._peer_uid() != account_uid(meta.get("account")):
-            return self._error(HTTPStatus.FORBIDDEN, "not from that run's account")
+        meta = self._a2a_run(run_id)
+        if meta is None:
+            return None
         if body.get("slack"):
             return self._slack_read(meta, body)
+        if "shared_drive" in body:
+            from . import shared_drive
+            return self._json(shared_drive.request(meta, body.get("shared_drive")))
         if body.get("status"):
             return self._json(broker.status(run_id, str(body.get("task") or "") or None))
         if body.get("work"):
@@ -829,6 +934,16 @@ class Handler(BaseHTTPRequestHandler):
 
         if self._scoped_get(user, parts):
             return
+        if parts == ["api", "memory"]:
+            from . import learn
+
+            files = learn.all_files(user=user, everyone=False)
+            return self._json({"files": [
+                {"name": "personal" if f["name"].startswith("people/") else f["name"],
+                 "scope": "personal" if f["name"].startswith("people/") else "shared",
+                 "entries": [{"text": entry["text"]} for entry in f["entries"]]}
+                for f in files
+            ]})
         if parts == ["api", "work"]:
             return self._json(work.prs(who=user))  # their own pull requests, with their own GitHub login
         if parts == ["api", "me"]:
@@ -969,6 +1084,9 @@ class Handler(BaseHTTPRequestHandler):
             what = body.get("slack")
             if what == "search":
                 return self._json({"status": "refused", "text": "Use Claude's Slack connector to search Slack." + hint})
+            if what == "upload-check":  # neo-slack upload asks first, so a refusal arrives as words, not a reset
+                refusal = upload_refusal(meta)
+                return self._json({"status": "refused", "text": refusal} if refusal else {"status": "ok"})
             if what == "file":
                 name, data = slackread.file(channel, str(body.get("file") or ""))
                 return self._json({"status": "ok", "name": name, "data": base64.b64encode(data).decode()})
@@ -986,6 +1104,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if urlparse(self.path).path == "/api/a2a/ask":
             return self._a2a_ask()
+        if urlparse(self.path).path == "/api/a2a/upload":
+            return self._a2a_upload()
         if urlparse(self.path).path == "/login":
             return self._login()
         person = self._person()
@@ -1196,9 +1316,9 @@ class Handler(BaseHTTPRequestHandler):
                 irun = InteractiveRun.start(
                     engine, str(body.get("prompt", "")), cwd,
                     label="dash", source="dashboard", system=agent_brief(cwd),
-                    # account None for a new branch: work.new_worktree makes it in neo's own home
-                    # (~/.neo/worktrees), which the owner's account can't enter; it runs where it is.
-                    extra={"branch": branch, "account": None} if branch else None,
+                    # The owner selected a folder on the service account's disk; the owner's
+                    # separate Linux account cannot necessarily access that folder.
+                    extra={"branch": branch, "account": None},
                 )
             except (ValueError, HerdrError) as exc:
                 return self._error(HTTPStatus.BAD_REQUEST, str(exc))
