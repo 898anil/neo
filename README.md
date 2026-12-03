@@ -4,7 +4,14 @@ neo runs Claude Code and Codex agents on a machine that is always on. You talk t
 from a dashboard on your phone. neo also watches every agent on that machine and only interrupts you
 when one of them actually needs you.
 
-That's what it does. The rest of this page explains why, then how.
+Two things set it apart:
+
+- **It learns as it works.** Every mistake and every correction becomes a lesson that the next
+  agent starts with, whether that agent is Claude or Codex. You teach it once.
+- **Every person gets their own neo, and the neos talk to each other.** Your neo can ask a
+  teammate's neo a question or hand it a task, without anyone sharing logins or access.
+
+The rest of this page explains why this matters, then how it works.
 
 ---
 
@@ -63,6 +70,63 @@ A few principles follow from this, and they explain most of the design choices i
 5. **Use what the tools already do.** neo adds glue, not a new agent. It uses the `claude` and
    `codex` CLIs you're already logged into, their JSON output, their transcripts on disk, Claude's
    Remote Control, herdr, Tailscale and Slack Socket Mode. When those tools improve, neo improves too.
+
+## What makes neo different
+
+### A memory that updates itself
+
+Most agent setups have no memory, or one you have to keep up to date by hand (a `CLAUDE.md` you
+remember to edit, a notes file you forget about). neo's memory keeps itself up to date:
+
+- **It learns from mistakes.** When a session fails, only half works, or you correct the agent, neo
+  writes a one-line lesson: what went wrong and what to do instead. The next agent in that repo
+  starts with it, so the same mistake doesn't cost you twice.
+- **It learns from what you say.** Rules, preferences and decisions in your messages ("always open
+  a draft PR", "never touch the billing service on Fridays") are saved close to your words.
+- **It costs nothing extra.** Lessons come out of the summary neo already writes when a session
+  ends, so learning needs no extra model call.
+- **It works across Claude and Codex.** The memory belongs to neo, not to one tool, so it carries
+  over when you switch.
+- **It's plain Markdown.** You can read it, edit it, delete lines and put it in git. Nothing is
+  hidden in a database.
+- **It stays tidy.** It skips work that went fine, so it doesn't fill up with noise. Each person
+  has their own rules, each repo its own notes, and on a team the owner approves what goes into
+  shared memory.
+
+The more you use neo, the less you have to explain. See [Memory](#memory) for details.
+
+### neo talks to neo
+
+On a team, everyone has their own neo with their own logins and their own work. Sometimes your
+neo is missing something a teammate has: how their service works, access to their repo, a fix
+only they can make. Normally you'd stop and message that person, then wait for them to have time.
+Instead, **your neo asks their neo**:
+
+```
+You:          @neo why does the export job time out for big accounts?
+Your neo:     (checks your repos, can't find the export service)
+              → asks Sam's neo: "Why does the export job time out? I checked X and Y."
+Sam's neo:    (reads Sam's repo in a read-only run, follows Sam's sharing policy)
+              → "It pages 500 rows at a time and the gateway cuts off at 60s. See exporter/batch.py."
+Your neo:     answers you, with the source
+Sam:          gets a one-line note that their neo answered a question from yours
+```
+
+It can also hand over **work**: "Sam's neo, please fix the timeout in the exporter." Sam's neo
+accepts, declines, or asks Sam. Then it does the work in Sam's own account and both neos report
+back when it's finished.
+
+It's safe because it never shares access. No neo borrows another person's logins:
+
+- Each neo answers with **read-only** tools, in its own account, following a policy its owner
+  writes in plain words ("answer questions about my repos, ask me before sharing anything about
+  customers").
+- Who is asking is proven by the run's token, not by what the request says.
+- Replies are checked for secrets before they leave. Anything doubtful goes to the person.
+- The person is told about every exchange, so nothing happens behind their back.
+
+Your teammates don't get interrupted by questions their neo can answer, and you don't wait for
+them. This needs a team server with per-person accounts (`NEO_ACCOUNTS=1`). See [Agent to agent](#agent-to-agent) for details.
 
 ## Who it's for
 
