@@ -66,8 +66,8 @@ A few principles follow from this, and they explain most of the design choices i
 
 ## Who it's for
 
-It started as one person's chief of staff on a Mac mini. It is now **everyone's**: on a Linux server
-(`NEO_ACCOUNTS=1`), each teammate gets their own neo running in their own Linux account, with their
+One person can run it for themselves. A team can run it on a shared Linux server
+(`NEO_ACCOUNTS=1`), where each teammate gets their own neo running in their own Linux account, with their
 own logins, memory, settings, watches, brief and dashboard. Nobody sees someone else's work or gets
 pinged about it. When one person's neo needs knowledge or access that another person has, it asks
 that person's neo through a broker (see [Agent to agent](#agent-to-agent)) instead of borrowing
@@ -77,7 +77,7 @@ their access.
 
 ## Try it
 
-**On a Mac, for yourself only:** install the [neo app](macos/README.md). It's a menu bar app with
+**On macOS, for yourself only:** install the [neo app](macos/README.md). It's a menu bar app with
 the dashboard in a window. You don't need Slack, Python or setup scripts.
 
 ```bash
@@ -114,7 +114,7 @@ curl -fsSL https://raw.githubusercontent.com/898anil/neo/main/macos/install.sh |
 
 **Voice notes.** Send a voice clip in a DM, in a thread neo is working in, or next to an `@neo`
 mention. neo transcribes it on the machine, shows what it heard, runs it like a typed message, and
-replies with text and a spoken clip. (Mac only: mlx-whisper for speech to text, macOS `say` for the
+replies with text and a spoken clip. (macOS only: mlx-whisper for speech to text, macOS `say` for the
 reply. See [Configuration](#configuration).)
 
 ### From the dashboard (phone first, installable to the home screen)
@@ -242,8 +242,7 @@ access. It asks their neo with `neo-ask`, through a broker (`cos/broker.py`) tha
 - `neo-ask --work` asks the other neo to *do* something. It accepts, declines or asks its owner,
   then works in its own account and reports back when it's done.
 
-This replaced an earlier idea of letting people "borrow the owner's neo", which was rejected
-because it gives everyone the owner's access (a confused deputy).
+The point is that no neo ever acts with someone else's access. It asks, and the other side decides.
 
 ### Shared logins and fallbacks
 
@@ -341,10 +340,10 @@ Tests: `poetry run python -m unittest discover -s tests`
 
 ## Install
 
-### Mac (launchd)
+### macOS (launchd)
 
 ```bash
-cd ~/Documents/projects/slack-claude-bot
+git clone https://github.com/898anil/neo.git && cd neo
 cp .env.example .env    # first time only: add SLACK_BOT_TOKEN, SLACK_APP_TOKEN, ALLOWED_USER_IDS
 deploy/install.sh
 ```
@@ -383,7 +382,7 @@ All settings are in `.env` (see `.env.example`). The ones you're most likely to 
 
 | Variable | What it does |
 |---|---|
-| `ALLOWED_USER_IDS` | Who can use neo (Mac / single-owner setups). Never leave it empty in a shared workspace without per-person accounts. |
+| `ALLOWED_USER_IDS` | Who can use neo (single-owner setups). Never leave it empty in a shared workspace without per-person accounts. |
 | `NEO_OWNER_USER`, `NEO_NOTIFY_USER` | The owner, and who gets machine-wide pings |
 | `NEO_ACCOUNTS` | `1` = one Linux account per person |
 | `NEO_DEFAULT_ENGINE` | `claude` or `codex` (the dashboard setting overrides it) |
@@ -394,7 +393,7 @@ All settings are in `.env` (see `.env.example`). The ones you're most likely to 
 | `NEO_BRIEF_AT` | Brief time, or `off` |
 | `NEO_GCP_PROD_PROJECT`, `NEO_GITHUB_ORG`, `NEO_WATCH_TOOLS` | What watches check, and extra read tools for them |
 | `NEO_AUTO_RCA_CHANNELS`, `NEO_AUTO_RCA_DAILY_MAX` | Automatic RCA on alert channels |
-| `NEO_STT_MODEL`, `NEO_TTS_VOICE` | Voice notes (Mac). One-time setup: `uv venv -p python3.12 ~/.neo/voice/venv && uv pip install -p ~/.neo/voice/venv/bin/python mlx-whisper imageio-ffmpeg`. Needs Slack scopes `files:read` and `files:write`. |
+| `NEO_STT_MODEL`, `NEO_TTS_VOICE` | Voice notes (macOS only). One-time setup: `uv venv -p python3.12 ~/.neo/voice/venv && uv pip install -p ~/.neo/voice/venv/bin/python mlx-whisper imageio-ffmpeg`. Needs Slack scopes `files:read` and `files:write`. |
 
 ## Security
 
@@ -409,9 +408,6 @@ All settings are in `.env` (see `.env.example`). The ones you're most likely to 
   you're fine sharing with them.
 - Never add a tailnet node's owner to `COS_TAILSCALE_USERS` on a shared server. Anyone on that box
   would then get owner access through tailscaled.
-
-`neo_viewer.py` / `neo-logs` read the old `transcripts/*.log` files from the first, Codex-only
-version. Everything since then is in `runs/` and the dashboard.
 
 ## License
 
