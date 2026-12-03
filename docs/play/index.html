@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Attention: a game about neo</title>
+<meta name="description" content="Agents are cheap. Your attention is not. A 3-minute game about running coding agents, with and without neo.">
+<style>
+  :root {
+    --bg: #0e1116; --panel: #161a21; --line: #262c36; --text: #f0eee8; --dim: #969ca8; --faint: #6e7480;
+    --orange: #f0a53c; --blue: #4d9bff; --green: #4fb477; --red: #f06a5a; --purple: #b48cff;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; background: var(--bg); color: var(--text);
+    font: 16px/1.45 -apple-system, BlinkMacSystemFont, "Helvetica Neue", Inter, Segoe UI, sans-serif; }
+  body { min-height: 100vh; display: flex; flex-direction: column; }
+  .label { font: 600 12px var(--mono); letter-spacing: .18em; text-transform: uppercase; color: var(--orange); }
+  header { padding: 18px 20px 10px; max-width: 1100px; width: 100%; margin: 0 auto; }
+  .hud { display: grid; grid-template-columns: auto 1fr auto auto; gap: 18px; align-items: center; margin-top: 8px; }
+  .round { font-weight: 700; font-size: 20px; }
+  .meter { height: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 99px; overflow: hidden; }
+  .meter > i { display: block; height: 100%; background: var(--orange); transition: width .2s, background .2s; }
+  .meter.low > i { background: var(--red); }
+  .stat { font: 14px var(--mono); color: var(--dim); white-space: nowrap; }
+  .stat b { color: var(--text); font-size: 18px; }
+  .legend { display: flex; gap: 14px; flex-wrap: wrap; margin-top: 10px; font-size: 13px; color: var(--dim); }
+  .legend span::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: var(--c); }
+  main { flex: 1; max-width: 1100px; width: 100%; margin: 0 auto; padding: 8px 20px 24px; }
+  #grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  @media (max-width: 760px) { #grid { grid-template-columns: repeat(2, 1fr); } .hud { grid-template-columns: 1fr 1fr; } .meter { grid-column: 1 / -1; order: 5; } }
+  .tile { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 12px;
+    min-height: 150px; display: flex; flex-direction: column; gap: 6px; user-select: none; touch-action: manipulation; }
+  .tile .task { font-weight: 600; font-size: 14px; line-height: 1.25; }
+  .tile .state { font: 12px var(--mono); color: var(--dim); }
+  .tile .msg { font-size: 13px; color: var(--dim); flex: 1; }
+  .tile .bar { height: 4px; background: #222833; border-radius: 9px; overflow: hidden; }
+  .tile .bar i { display: block; height: 100%; background: var(--blue); }
+  .tile button { font: 600 13px inherit; font-family: inherit; border: 0; border-radius: 9px; padding: 9px 10px; cursor: pointer;
+    background: var(--text); color: #111; }
+  .tile.unknown { align-items: center; justify-content: center; text-align: center; }
+  .tile.unknown .q { font-size: 44px; font-weight: 700; color: #4a505c; line-height: 1; }
+  .tile.unknown button { background: #2a303b; color: var(--text); }
+  .tile.need { border-color: var(--orange); background: #2a2116; }
+  .tile.need .state { color: var(--orange); }
+  .tile.need.pulse { animation: pulse 1.2s ease-in-out infinite; }
+  .tile.done { border-color: #2f5a40; background: #13201a; } .tile.done .state { color: var(--green); }
+  .tile.working { border-color: #24406a; } .tile.working .state { color: var(--blue); }
+  .tile.alert { border-color: var(--red); background: #2a1716; } .tile.alert .state { color: var(--red); }
+  .tile.a2a { border-color: var(--purple); background: #1e1a2b; } .tile.a2a .state { color: var(--purple); }
+  .tile.wait .state { color: var(--faint); }
+  .tile.empty { opacity: .35; }
+  .tile .stall { position: absolute; top: 10px; right: 12px; font: 11px var(--mono); color: var(--red); }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 4px rgba(240,165,60,.25); } }
+  .float { position: fixed; pointer-events: none; font: 700 18px var(--mono); color: var(--red); animation: up .9s ease-out forwards; z-index: 50; }
+  .float.good { color: var(--green); }
+  @keyframes up { to { transform: translateY(-46px); opacity: 0; } }
+  #toasts { position: fixed; right: 16px; bottom: 16px; display: flex; flex-direction: column; gap: 8px; z-index: 40; max-width: 340px; }
+  .toast { background: #1b2029; border: 1px solid var(--line); border-left: 3px solid var(--c, var(--blue)); border-radius: 10px;
+    padding: 10px 12px; font-size: 13px; animation: in .25s ease-out; }
+  .toast b { display: block; font-size: 11px; font-family: var(--mono); letter-spacing: .1em; text-transform: uppercase; color: var(--c, var(--blue)); margin-bottom: 2px; }
+  @keyframes in { from { transform: translateX(20px); opacity: 0; } }
+  .modal { position: fixed; inset: 0; background: rgba(6,8,11,.82); display: none; align-items: center; justify-content: center; padding: 18px; z-index: 60; }
+  .modal.open { display: flex; }
+  .card { background: var(--bg); border: 1px solid var(--line); border-radius: 18px; padding: 28px; max-width: 640px; width: 100%; max-height: 92vh; overflow: auto; }
+  .card h1 { font-size: 30px; line-height: 1.15; margin: 8px 0 14px; }
+  .card h2 { font-size: 24px; margin: 8px 0 12px; }
+  .card p { color: #c9ccd3; margin: 0 0 12px; }
+  .card ul { color: #c9ccd3; padding-left: 20px; margin: 0 0 14px; }
+  .card li { margin-bottom: 6px; }
+  .costs { display: grid; grid-template-columns: 1fr auto; gap: 4px 16px; font: 13px var(--mono); color: var(--dim);
+    background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; margin: 4px 0 16px; }
+  .costs b { color: var(--text); text-align: right; } .costs .cheap { color: var(--green); }
+  .actions { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 18px; }
+  .btn { font: 700 15px inherit; font-family: inherit; border: 0; border-radius: 11px; padding: 12px 18px; cursor: pointer; background: var(--orange); color: #111; text-decoration: none; display: inline-block; }
+  .btn.ghost { background: #222833; color: var(--text); }
+  table { width: 100%; border-collapse: collapse; font-size: 14px; margin: 8px 0 6px; }
+  th, td { text-align: right; padding: 7px 6px; border-bottom: 1px solid var(--line); }
+  th:first-child, td:first-child { text-align: left; }
+  th { font: 600 11px var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--faint); }
+  td.hi { color: var(--orange); font-weight: 700; }
+  .bars { display: grid; grid-template-columns: 130px 1fr 48px; gap: 8px 12px; align-items: center; font-size: 13px; margin: 10px 0 4px; }
+  .bars .track { height: 14px; background: var(--panel); border-radius: 8px; overflow: hidden; }
+  .bars .track i { display: block; height: 100%; background: var(--orange); border-radius: 8px; }
+  .bars .n { font: 700 14px var(--mono); text-align: right; }
+  .note { font-size: 13px; color: var(--faint); }
+  footer { text-align: center; padding: 10px 20px 22px; font: 12px var(--mono); color: var(--faint); }
+  footer a { color: var(--dim); }
+</style>
+</head>
+<body>
+<header>
+  <div class="label">neo · a game about attention</div>
+  <div class="hud">
+    <div class="round" id="round">Ready</div>
+    <div class="meter" id="meter" title="Your attention"><i id="meterfill" style="width:100%"></i></div>
+    <div class="stat">attention <b id="att">100</b></div>
+    <div class="stat">shipped <b id="shipped">0</b> · <b id="time">45</b>s</div>
+  </div>
+  <div class="legend" id="legend"></div>
+</header>
+<main><div id="grid"></div></main>
+<footer>An original mini-game about <a href="https://github.com/898anil/neo">neo</a>, a chief of staff for coding agents.</footer>
+<div id="toasts"></div>
+<div class="modal open" id="modal"><div class="card" id="card"></div></div>
+
+<script>
+"use strict";
+const REPO = "https://github.com/898anil/neo";
+const BLOG = "https://medium.com/@anil.k.nayak8/i-built-a-chief-of-staff-for-my-coding-agents-f67cab6ae975";
+const ROUND_SECONDS = 45, SLOTS = 8, START_ATTENTION = 100;
+
+const TASKS = ["Fix login redirect", "Add CSV export", "Speed up search", "Review PR #412", "Flaky test in billing",
+  "Upgrade auth library", "Dark mode for settings", "Paginate the admin list", "Cache the pricing API", "Fix timezone bug",
+  "Add retry to webhooks", "Clean up feature flags", "Rate-limit the public API", "Fix N+1 on accounts", "Migrate cron to queue",
+  "Add audit log", "Fix image upload on iOS", "Write onboarding emails"];
+const ALERTS = ["Checkout errors up 4×", "Worker out of memory", "Payment webhook failing", "Latency spike on /search", "Cron job missed its run"];
+const QUESTIONS = ["Run the migration on staging?", "Delete the old table?", "Push to the shared branch?", "Use v2 or v3 of the API?", "OK to add a dependency?"];
+const MISTAKES = [
+  { key: "exit", text: "Prod check failed: forgot the prod exit node", lesson: "Set the prod exit node before prod checks" },
+  { key: "migrate", text: "Ran migrations the wrong way", lesson: "Run migrations with make migrate" },
+  { key: "draft", text: "Opened a ready PR instead of a draft", lesson: "Always open draft PRs" },
+  { key: "fixtures", text: "Tests failed: forgot to load fixtures", lesson: "Load fixtures before running tests" },
+];
+const SAM = ["How does the exporter page through rows?", "Which queue does billing listen on?", "Why is the gateway timeout 60s?", "Who owns the search index?"];
+
+// Each round turns on one more neo feature.
+const ROUNDS = [
+  { name: "Round 1 · Before neo", short: "Before neo", feat: {},
+    title: "Eight agents. No idea which one needs you.",
+    body: `<p>You're running 8 coding agents. Every tile is a terminal, and you can't tell what an agent is doing until you open it. Checking costs attention. Answering costs more. Jumping between agents costs a little extra every time.</p>
+           <p>Agents that need you just sit and wait, quietly. Production alerts land on you raw.</p>`,
+    costs: [["Check a terminal", 4], ["Switch to a different agent", 2], ["Answer a question", 4], ["Read a transcript and ship", 3], ["Re-explain a repeated mistake", 6], ["Message Sam, then wait", 5], ["Triage a raw alert", 6]],
+    learn: ["Why attention is the bottleneck", "#the-problem-agents-are-cheap-your-attention-is-not"] },
+  { name: "Round 2 · neo watches", short: "neo watches", feat: { see: true, cheap: true, watches: true },
+    title: "neo watches every agent, so you don't have to.",
+    body: `<p>No more checking. Tiles are sorted for you: <b style="color:var(--orange)">orange needs you</b>, <b style="color:var(--blue)">blue is working</b>, <b style="color:var(--green)">green is done</b>. Answers happen from where you are, finished work arrives as a one-line summary, and alerts arrive already investigated.</p>
+           <p>neo holds the context, so switching between agents costs nothing.</p>`,
+    costs: [["Check a terminal", "never"], ["Switch to a different agent", 0], ["Answer a question", 2], ["Read the summary and ship", 1], ["Re-explain a repeated mistake", 6], ["Message Sam, then wait", 5], ["Act on an investigated alert", 2]],
+    learn: ["Spend machine tokens to save human tokens", "#the-idea-spend-machine-tokens-to-save-human-tokens"] },
+  { name: "Round 3 · + memory", short: "+ memory", feat: { see: true, cheap: true, watches: true, memory: true },
+    title: "Teach it once.",
+    body: `<p>Agents keep making the same mistakes: the wrong migration command, a forgotten flag. Each one used to cost you a full re-explanation.</p>
+           <p>Now neo remembers. Fix a mistake once and it becomes a lesson that every later agent starts with. Watch the lessons pile up, and watch the mistakes stop.</p>`,
+    costs: [["Fix a mistake the first time", 6], ["The same mistake again", "0, avoided"], ["Answer / ship / alert", "2 / 1 / 2"], ["Message Sam, then wait", 5]],
+    learn: ["A memory that updates itself", "#a-memory-that-updates-itself"] },
+  { name: "Round 4 · + neo talks to neo", short: "+ neo to neo", feat: { see: true, cheap: true, watches: true, memory: true, a2a: true },
+    title: "Your neo asks Sam's neo.",
+    body: `<p>Some tasks need something only your teammate Sam knows. Before, you stopped, messaged Sam, and the agent waited until Sam had time.</p>
+           <p>Now your neo asks Sam's neo directly. Sam's neo answers from Sam's repos, read-only, and Sam gets a one-line note. You don't spend anything, and the agent keeps going.</p>`,
+    costs: [["Sam's knowledge", "0, neo asks"], ["Mistakes you've taught it", "0, avoided"], ["Answer / ship / alert", "2 / 1 / 2"]],
+    learn: ["neo talks to neo", "#neo-talks-to-neo"] },
+];
+
+let round = -1, agents = [], att = START_ATTENTION, left = ROUND_SECONDS, playing = false, last = 0, lastClicked = null;
+let learned = new Set(), stats, results = [], timer = null;
+const $ = id => document.getElementById(id);
+const pick = a => a[Math.floor(Math.random() * a.length)];
+const rand = (a, b) => a + Math.random() * (b - a);
+const feat = () => ROUNDS[round].feat;
+
+function newStats() { return { shipped: 0, spent: 0, waiting: 0, repeats: 0, avoided: 0, samAsks: 0, a2a: 0, alerts: 0, burnout: false }; }
+
+function freshName(list) {
+  const used = new Set(agents.filter(Boolean).map(a => a.task));
+  const free = list.filter(t => !used.has(t));
+  return pick(free.length ? free : list);
+}
+
+function spawn(slot, delay = 0, first = false) {
+  const alert = !first && Math.random() < 0.15;
+  agents[slot] = null;
+  agents[slot] = { id: slot, kind: alert ? "alert" : "task", task: freshName(alert ? ALERTS : TASKS), state: delay ? "empty" : (alert ? "alert" : "working"),
+    progress: 0, dur: rand(5, 10), hadEvent: false, reveal: 0, wait: 0, timer: delay, info: null };
+}
+
+function startRound(i) {
+  round = i; att = START_ATTENTION; left = ROUND_SECONDS; lastClicked = null; stats = newStats();
+  if (i === 2) learned = new Set();
+  agents = []; for (let s = 0; s < SLOTS; s++) spawn(s, 0, true);
+  agents.forEach(a => { if (a.state === "working") a.progress = rand(0, 0.6); });
+  $("round").textContent = ROUNDS[i].name;
+  $("legend").innerHTML = feat().see
+    ? `<span style="--c:var(--orange)">needs you</span><span style="--c:var(--blue)">working</span><span style="--c:var(--green)">done</span><span style="--c:var(--red)">alert</span>${feat().a2a ? '<span style="--c:var(--purple)">asking Sam\'s neo</span>' : ""}${feat().memory ? `<span style="--c:var(--faint)">lessons learned: <b id="lessons">0</b></span>` : ""}`
+    : `<span style="--c:#4a505c">every terminal looks the same until you open it</span>`;
+  closeModal(); playing = true; last = performance.now();
+  clearInterval(timer); timer = setInterval(tick, 100); render();
+}
+
+function needsYou(a) { return ["question", "mistake", "teammate", "done", "alert"].includes(a.state); }
+function visible(a) { return feat().see || performance.now() < a.reveal; }
+
+function tick() {
+  if (!playing) return;
+  const now = performance.now(), dt = Math.min(0.25, (now - last) / 1000); last = now;
+  left -= dt;
+  for (const a of agents) {
+    if (a.state === "empty") { a.timer -= dt; if (a.timer <= 0) spawn(a.id); continue; }
+    if (needsYou(a)) { a.wait += dt; stats.waiting += dt; continue; }
+    if (a.state === "waitsam" || a.state === "a2a") {
+      a.timer -= dt;
+      if (a.timer <= 0) {
+        if (a.state === "a2a") toast("neo → Sam's neo", `“${a.info}” Answered from Sam's repos. Sam got a one-line note.`, "var(--purple)");
+        a.state = "working"; a.progress = Math.max(a.progress, 0.6);
+      }
+      continue;
+    }
+    if (a.state === "working") {
+      a.progress += dt / a.dur;
+      if (a.progress >= 1) finishWork(a);
+    }
+  }
+  if (left <= 0) return endRound(false);
+  render();
+}
+
+function finishWork(a) {
+  a.progress = 1;
+  if (a.hadEvent) return become(a, "done");
+  a.hadEvent = true;
+  const r = Math.random();
+  if (r < 0.32) return become(a, "done");
+  if (r < 0.55) { a.info = pick(QUESTIONS); return become(a, "question"); }
+  if (r < 0.80) {
+    const m = pick(MISTAKES); a.info = m;
+    if (feat().memory && learned.has(m.key)) {
+      stats.avoided++; a.progress = 0.6;
+      toast("memory", `Avoided: ${m.text.split(":")[0].toLowerCase()}. The agent started with “${m.lesson}”.`, "var(--green)");
+      return;
+    }
+    return become(a, "mistake");
+  }
+  a.info = pick(SAM);
+  if (feat().a2a) { stats.a2a++; a.state = "a2a"; a.timer = 1.6; return; }
+  return become(a, "teammate");
+}
+
+function become(a, state) {
+  a.state = state; a.wait = 0;
+  if (feat().see && state !== "done") a.pulse = true;
+}
+
+const COST = {
+  check: () => 4, switch: () => feat().see ? 0 : 2,
+  question: () => feat().cheap ? 2 : 4, done: () => feat().cheap ? 1 : 3, mistake: () => 6,
+  teammate: () => 5, alert: () => feat().watches ? 2 : 6,
+};
+
+function act(a, x, y) {
+  if (!playing || a.state === "empty") return;
+  let cost = 0;
+  if (lastClicked !== null && lastClicked !== a.id) cost += COST.switch();
+  if (!visible(a)) {
+    cost += COST.check(); a.reveal = performance.now() + 3500;
+    spend(cost, x, y); lastClicked = a.id; render(); return;
+  }
+  if (!needsYou(a)) { return; }
+  cost += COST[a.state]();
+  spend(cost, x, y); lastClicked = a.id;
+  if (att <= 0) return;
+  switch (a.state) {
+    case "done":
+      stats.shipped++; float("+1 shipped", x, y + 24, true);
+      spawn(a.id, 1.0); break;
+    case "alert":
+      stats.alerts++; a.kind = "task"; a.task = "Fix: " + a.task.toLowerCase(); a.state = "working"; a.progress = 0; a.hadEvent = true; a.dur = rand(5, 8);
+      if (feat().watches) toast("watch", "The finding came with an RCA attached, so the fix started right away.", "var(--red)");
+      break;
+    case "question": a.state = "working"; a.progress = 0.6; break;
+    case "mistake":
+      stats.repeats++;
+      if (feat().memory && !learned.has(a.info.key)) {
+        learned.add(a.info.key); toast("neo learned", a.info.lesson, "var(--green)");
+        const el = $("lessons"); if (el) el.textContent = learned.size;
+      }
+      a.state = "working"; a.progress = 0.6; break;
+    case "teammate":
+      stats.samAsks++; a.state = "waitsam"; a.timer = 6; break;
+  }
+  a.pulse = false; a.wait = 0; render();
+}
+
+function spend(n, x, y) {
+  if (!n) return;
+  stats.spent += Math.min(n, att); att = Math.max(0, att - n); float("−" + n, x, y);
+  if (att <= 0) { stats.burnout = true; setTimeout(() => endRound(true), 250); }
+}
+
+function float(text, x, y, good) {
+  const s = document.createElement("div"); s.className = "float" + (good ? " good" : ""); s.textContent = text;
+  s.style.left = x + "px"; s.style.top = (y - 10) + "px"; document.body.appendChild(s); setTimeout(() => s.remove(), 900);
+}
+
+function toast(title, text, color) {
+  const t = document.createElement("div"); t.className = "toast"; t.style.setProperty("--c", color);
+  t.innerHTML = `<b>${title}</b>${text}`; $("toasts").appendChild(t);
+  while ($("toasts").children.length > 4) $("toasts").firstChild.remove();
+  setTimeout(() => t.remove(), 4200);
+}
+
+function tileHTML(a) {
+  if (a.state === "empty") return `<div class="tile empty" data-id="${a.id}"><div class="state">starting a new task…</div></div>`;
+  if (!visible(a)) return `<div class="tile unknown" data-id="${a.id}"><div class="q">?</div><div class="state">${a.task}</div><button>Check (−${COST.check()})</button></div>`;
+  const stall = needsYou(a) && a.wait > 6 ? `<div class="stall">waiting ${Math.floor(a.wait)}s</div>` : "";
+  const bar = `<div class="bar"><i style="width:${Math.round(a.progress * 100)}%"></i></div>`;
+  const c = COST[a.state] ? COST[a.state]() : 0;
+  const v = {
+    working: ["working", "working", "Writing code…", ""],
+    done: ["done", "done · ready to ship", feat().cheap ? "Summary: 3 files changed, tests pass." : "Long transcript. Read it to see what happened.", `Ship (−${c})`],
+    question: ["need", "asks a question", a.info, `Answer (−${c})`],
+    mistake: ["need", "made a mistake", a.info && a.info.text, `Re-explain (−${c})`],
+    teammate: ["need", "needs Sam's knowledge", a.info, `Message Sam (−${c})`],
+    waitsam: ["wait", "waiting for Sam to reply…", "Sam is in a meeting.", ""],
+    a2a: ["a2a", "asking Sam's neo…", a.info, ""],
+    alert: ["alert", feat().watches ? "alert · investigated" : "alert · raw", feat().watches ? "RCA attached: cause found, fix suggested." : "Logs, dashboards, which repo? Start from zero.", feat().watches ? `Start the fix (−${c})` : `Triage (−${c})`],
+  }[a.state];
+  const pulse = a.pulse && feat().see && v[0] === "need" ? " pulse" : "";
+  return `<div class="tile ${v[0]}${pulse}" data-id="${a.id}">${stall}<div class="task">${a.task}</div><div class="state">${v[1]}</div><div class="msg">${v[2] || ""}</div>${a.state === "working" ? bar : ""}${v[3] ? `<button>${v[3]}</button>` : ""}</div>`;
+}
+
+function render() {
+  $("grid").innerHTML = agents.map(tileHTML).join("");
+  $("att").textContent = Math.round(att); $("meterfill").style.width = att + "%";
+  $("meter").classList.toggle("low", att < 25);
+  $("shipped").textContent = stats ? stats.shipped : 0; $("time").textContent = Math.max(0, Math.ceil(left));
+}
+
+$("grid").addEventListener("pointerdown", e => {
+  const tile = e.target.closest(".tile"); if (!tile || !e.target.closest("button")) return;
+  e.preventDefault(); act(agents[+tile.dataset.id], e.clientX, e.clientY);
+});
+
+function endRound(burnout) {
+  if (!playing) return;
+  playing = false; clearInterval(timer);
+  const r = { ...stats, name: ROUNDS[round].short, left: Math.round(att) };
+  results[round] = r;
+  const lines = [
+    ["Tasks shipped", r.shipped], ["Attention spent", r.spent], ["Agent time spent waiting on you", Math.round(r.waiting) + "s"],
+    ["Mistakes you re-explained", r.repeats],
+  ];
+  if (round >= 2) lines.push(["Mistakes avoided by memory", r.avoided]);
+  if (round >= 3) lines.push(["Questions neo asked Sam's neo", r.a2a]); else lines.push(["Times you messaged Sam", r.samAsks]);
+  const why = [
+    `You spent most of your attention <b>finding out</b> what the agents were doing, not helping them. That's the hidden cost of running agents without a chief of staff.`,
+    `Same agents, same day. The difference is that nothing cost you attention unless it needed you. That's neo's main trade: spend machine tokens to save human ones.`,
+    `Every mistake you fixed became a lesson, so the same mistake stopped costing you. The more you use neo, the less you explain.`,
+    `The questions only Sam could answer stopped reaching you, and Sam wasn't interrupted either. Two people's attention saved.`,
+  ][round];
+  const [lt, la] = ROUNDS[round].learn;
+  const last = round === ROUNDS.length - 1;
+  showModal(`<div class="label">${burnout ? "Out of attention" : "End of the day"} · ${ROUNDS[round].short}</div>
+    <h2>${burnout ? "You burnt out before the day ended." : r.shipped + " tasks shipped."}</h2>
+    <table>${lines.map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("")}</table>
+    <p style="margin-top:14px">${why}</p>
+    <p class="note">Learn more: <a href="${REPO}${la}" target="_blank" rel="noopener" style="color:var(--dim)">${lt}</a></p>
+    <div class="actions">${last ? `<button class="btn" id="next">See the results</button>` : `<button class="btn" id="next">Next: ${ROUNDS[round + 1].short}</button>`}<button class="btn ghost" id="again">Play this round again</button></div>`);
+  $("next").onclick = () => last ? summary() : intro(round + 1);
+  $("again").onclick = () => intro(round);
+}
+
+function intro(i) {
+  const R = ROUNDS[i];
+  showModal(`<div class="label">${R.name}</div><h1>${R.title}</h1>${R.body}
+    <div class="costs">${R.costs.map(([k, v]) => `<span>${k}</span><b class="${typeof v === "string" || v < 3 ? "cheap" : ""}">${typeof v === "number" ? "−" + v : v}</b>`).join("")}</div>
+    <p class="note">You have ${START_ATTENTION} attention and ${ROUND_SECONDS} seconds. Ship as much as you can.</p>
+    <div class="actions"><button class="btn" id="go">Start round ${i + 1}</button></div>`);
+  $("go").onclick = () => startRound(i);
+}
+
+function summary() {
+  const played = results.map((r, i) => r && { ...r, i }).filter(Boolean);
+  const max = Math.max(1, ...played.map(r => r.shipped));
+  const first = played[0], best = played.reduce((a, b) => b.shipped >= a.shipped ? b : a, played[0]);
+  const perAtt = r => r.spent ? (r.shipped / r.spent * 10) : 0;
+  showModal(`<div class="label">Your results</div>
+    <h1>Same agents. Same day.<br>${first && best && best.shipped > first.shipped ? `${(best.shipped / Math.max(1, first.shipped)).toFixed(1)}× more shipped.` : "Very different days."}</h1>
+    <div class="bars">${played.map(r => `<span>${r.name}</span><div class="track"><i style="width:${r.shipped / max * 100}%"></i></div><span class="n">${r.shipped}</span>`).join("")}</div>
+    <p class="note">Tasks shipped per round.</p>
+    <table><tr><th>Round</th><th>Shipped</th><th>Attention spent</th><th>Shipped per 10 attention</th><th>Agents waiting</th></tr>
+    ${played.map(r => `<tr><td>${r.name}</td><td class="${r === best ? "hi" : ""}">${r.shipped}</td><td>${r.spent}</td><td>${perAtt(r).toFixed(1)}</td><td>${Math.round(r.waiting)}s</td></tr>`).join("")}</table>
+    <p style="margin-top:14px">Model tokens are cheap and refill. Your attention doesn't. neo is built around one rule: <b>spend machine tokens to save human tokens.</b> It watches your agents, only interrupts when you're needed, remembers what you taught it, and lets your neo ask your teammates' neos.</p>
+    <div class="actions"><a class="btn" href="${REPO}" target="_blank" rel="noopener">Get neo on GitHub</a><a class="btn ghost" href="${BLOG}" target="_blank" rel="noopener">Read the story</a><button class="btn ghost" id="restart">Play again</button></div>`);
+  $("restart").onclick = () => { results = []; intro(0); };
+}
+
+function showModal(html) { $("card").innerHTML = html; $("modal").classList.add("open"); }
+function closeModal() { $("modal").classList.remove("open"); }
+
+function welcome() {
+  showModal(`<div class="label">A 3-minute game about neo</div>
+    <h1>Agents are cheap.<br>Your attention is not.</h1>
+    <p>Coding agents can work for you all day. But every agent also spends <b>your</b> attention: checking whether it's done, answering it, re-explaining things, chasing teammates for answers.</p>
+    <p>You get four short rounds with the same 8 agents. Each round switches on one more part of <a href="${REPO}" target="_blank" rel="noopener" style="color:var(--orange)">neo</a>, a chief of staff for coding agents. Watch what happens to your attention.</p>
+    <ul><li><b>Round 1:</b> on your own</li><li><b>Round 2:</b> neo watches your agents</li><li><b>Round 3:</b> neo remembers</li><li><b>Round 4:</b> your neo talks to your teammate's neo</li></ul>
+    <div class="actions"><button class="btn" id="begin">Play</button></div>`);
+  $("begin").onclick = () => intro(0);
+}
+
+stats = newStats(); for (let s = 0; s < SLOTS; s++) spawn(s, 0, true); round = 0; render(); round = -1; welcome();
+</script>
+</body>
+</html>

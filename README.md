@@ -15,6 +15,9 @@ Two things set it apart:
 
 ![One week with neo: 1,213 jobs, 1,103 background runs, about 100 live sessions, 70 merged PRs](docs/images/stats-week.png)
 
+**[▶ Play the 3-minute game](https://898anil.github.io/neo/play/)**: run 8 agents with a limited attention budget, then switch on neo one
+feature at a time and see what changes.
+
 The story of why and how it was built: **[I Built a Chief of Staff for My Coding Agents](https://medium.com/@anil.k.nayak8/i-built-a-chief-of-staff-for-my-coding-agents-f67cab6ae975)**.
 The rest of this page explains why this matters, then how it works.
 
@@ -155,6 +158,8 @@ their access.
 ---
 
 ## See it
+
+Try it hands-on first: **[play the game](https://898anil.github.io/neo/play/)** (3 minutes, in your browser).
 
 Real screens from a phone, after a few weeks of use: decisions and regressions, fixes being watched
 in production, and findings from watches, each with a next step.
