@@ -1,5 +1,7 @@
 # neo: a chief of staff for your coding agents
 
+![neo: a chief of staff for my coding agents](docs/images/blog-header.png)
+
 neo runs Claude Code and Codex agents on a machine that is always on. You talk to them from Slack or
 from a dashboard on your phone. neo also watches every agent on that machine and only interrupts you
 when one of them actually needs you.
@@ -11,11 +13,16 @@ Two things set it apart:
 - **Every person gets their own neo, and the neos talk to each other.** Your neo can ask a
   teammate's neo a question or hand it a task, without anyone sharing logins or access.
 
+![One week with neo: 1,213 jobs, 1,103 background runs, about 100 live sessions, 70 merged PRs](docs/images/stats-week.png)
+
+The story of why and how it was built: **[I Built a Chief of Staff for My Coding Agents](https://medium.com/@anil.k.nayak8/i-built-a-chief-of-staff-for-my-coding-agents-f67cab6ae975)**.
 The rest of this page explains why this matters, then how it works.
 
 ---
 
 ## The problem: agents are cheap, your attention is not
+
+![The goal: use human cognitive energy efficiently](docs/images/quote-goal.png)
 
 There are two kinds of tokens in AI-assisted work.
 
@@ -37,6 +44,10 @@ human tokens, mostly in small amounts you don't notice:
 | Keep a laptop open so the session doesn't die | You're stuck at your desk |
 | Look through Sentry, CI, PRs and Slack to decide what to work on | Triage before any work starts |
 | Remember which of five agents was doing what | Working memory, which is the most limited resource you have |
+
+![I was checking terminals, continuously](docs/images/quote-terminals.png)
+
+![Before: twenty sessions that all look the same. With neo: sorted into needs me, working, can wait](docs/images/blog-terminals.png)
 
 Run three agents and you spend more time looking after them than you save. **The bottleneck is no
 longer how fast code gets written. It's how much of the human's attention the agents use up.**
@@ -71,6 +82,8 @@ A few principles follow from this, and they explain most of the design choices i
    `codex` CLIs you're already logged into, their JSON output, their transcripts on disk, Claude's
    Remote Control, herdr, Tailscale and Slack Socket Mode. When those tools improve, neo improves too.
 
+![Think of yourself as a queue: L = λW](docs/images/quote-queue.png)
+
 ## What makes neo different
 
 ### A memory that updates itself
@@ -92,6 +105,8 @@ remember to edit, a notes file you forget about). neo's memory keeps itself up t
 - **It stays tidy.** It skips work that went fine, so it doesn't fill up with noise. Each person
   has their own rules, each repo its own notes, and on a team the owner approves what goes into
   shared memory.
+
+![Recording the failure is useful only if it changes subsequent behavior](docs/images/quote-memory.png)
 
 The more you use neo, the less you have to explain. See [Memory](#memory) for details.
 
@@ -139,16 +154,14 @@ their access.
 
 ---
 
-## Try it
+## See it
 
-**On macOS, for yourself only:** install the [neo app](macos/README.md). It's a menu bar app with
-the dashboard in a window. You don't need Slack, Python or setup scripts.
+Real screens from a phone, after a few weeks of use: decisions and regressions, fixes being watched
+in production, and findings from watches, each with a next step.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/898anil/neo/main/macos/install.sh | bash
-```
+![Real phone screens: decisions and regressions, fixes monitored in production, findings with a next action](docs/images/phone-screens.png)
 
-**As a Slack bot for you or your team:** see [Install](#install).
+The home screen on desktop and phone (demo data). To set it up, see [Install](#install).
 
 | Light | Dark | Phone |
 |---|---|---|
@@ -197,6 +210,12 @@ neo DMs you when *any* agent on the machine is waiting for approval, ends its tu
 has done nothing for 15 minutes while it was supposed to be working, or finishes a task that took
 over a minute and that a small model judges you need to hear about. That includes agents you started yourself in herdr. Agents started from a Slack
 thread report in that thread instead. Each DM links to the agent.
+
+Behind this is a loop that runs every 5 seconds. It pings on *changes* (an agent just became blocked), not
+on states, so a blocked agent pings you once, not every 5 seconds. After a restart it only learns the
+current state, so a restart never sends you 20 messages.
+
+![The fleet monitor: a reconcile loop every 5 seconds](docs/images/monitor-loop.png)
 
 ## Memory
 
@@ -375,7 +394,6 @@ Dash  ─┼─▶ app.py (Socket Mode) ─▶ cos/ ──┤
 | `cos/zeroshot.py` | A change written by one agent and accepted by independent reviewers ([zeroshot](https://zeroshot.sh)) before neo opens the PR |
 | `prompts/slack-agent.md`, `prompts/brief.md` | Every agent's standing instructions; the brief's instructions |
 | `deploy/` | Installers (`install.sh` for macOS/launchd, `install-linux.sh` for systemd), `switch.sh` to move between machines, `linux/` helpers (`neo-run`, `neo-account`, `neo-ask`, sudoers) |
-| `macos/` | The standalone menu bar app |
 
 ### Rules the code relies on (read these before changing anything)
 
