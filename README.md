@@ -1,30 +1,90 @@
 # neo: a chief of staff for your coding agents
 
-Run Claude Code and Codex on an always-on Mac (the Mac mini), drive them from Slack,
-and see every agent on that machine in one dashboard -- from your phone.
+neo runs Claude Code and Codex agents on a machine that is always on. You talk to them from Slack or
+from a dashboard on your phone. neo also watches every agent on that machine and only interrupts you
+when one of them actually needs you.
 
-**On a Mac and just want to try it?** Install the [neo app](macos/README.md): a menu bar app with the
-dashboard in a window, no Slack, Python or setup scripts needed.
+That's what it does. The rest of this page explains why, then how.
+
+---
+
+## The problem: agents are cheap, your attention is not
+
+There are two kinds of tokens in AI-assisted work.
+
+- **Machine tokens** are what Claude and Codex spend. They are cheap, they refill every few hours,
+  and you can buy more.
+- **Human tokens** are your attention. You get a fixed number each day: a few hours of real focus
+  and a limited number of switches between tasks before you get tired. They don't refill on a
+  timer, and you can't buy more.
+
+Coding agents have made machine tokens very productive. But every agent you run also costs you
+human tokens, mostly in small amounts you don't notice:
+
+| What the agent makes you do | Human tokens it costs |
+|---|---|
+| Check whether it's done yet | A context switch, often for nothing |
+| Answer a permission prompt it's stuck on | You have to be at that terminal, at that moment |
+| Explain the same things again in a new session ("staging is flaky", "run migrations with make") | Re-explaining what you already said |
+| Read a long transcript to find out what happened | Reading time, when one sentence would have done |
+| Keep a laptop open so the session doesn't die | You're stuck at your desk |
+| Look through Sentry, CI, PRs and Slack to decide what to work on | Triage before any work starts |
+| Remember which of five agents was doing what | Working memory, which is the most limited resource you have |
+
+Run three agents and you spend more time looking after them than you save. **The bottleneck is no
+longer how fast code gets written. It's how much of the human's attention the agents use up.**
+
+## The idea: spend machine tokens to save human tokens
+
+neo's one rule is to **turn work that needs a human into work a machine can do**, wherever that's
+safe. Every feature is a trade: spend some machine tokens so you spend fewer human ones.
+
+| Human cost | What neo does instead | Why this works |
+|---|---|---|
+| Checking whether agents are done | It watches every agent and DMs you only when one is blocked, asks a question, or finishes long work. A small model decides whether a finished turn is worth telling you about. | Interruptions you get are ones you need. Silence means things are fine. |
+| Being at the terminal for approvals | Approve, deny or reply from Slack or your phone. | The agent waits for a tap, not for you to get back to your desk. |
+| Re-explaining context | **Memory**: rules you gave and lessons from mistakes are added to every new agent's instructions, for Claude and Codex alike. | You say a thing once. |
+| Reading long transcripts | Each finished session gets a short card: what changed, what's left, what needs you. | You read one sentence, and the transcript is there if you want it. |
+| Keeping a laptop open | Agents run on an always-on server inside persistent terminals ([herdr](https://herdr.dev)). | Close the laptop. The work continues, and you can pick it up from anywhere. |
+| Triage | **Watches** check Sentry, prod logs and CI on a schedule, in read-only mode, and turn what they find into ranked findings with a "start working on it" button. The **morning brief** sums up the day. | The search runs before you sit down. You make the decision, not the search. |
+| Tracking many agents | One dashboard lists every agent on the machine, including ones you started by hand. | The machine holds the state, so you don't have to. |
+
+A few principles follow from this, and they explain most of the design choices in the code:
+
+1. **Interrupt only when a human is truly needed.** A notification costs the reader a context
+   switch. A missed notification costs a blocked agent. neo always pings for approvals, questions
+   and stuck agents. For finished work, a small model reads the agent's last message and decides
+   whether you need it (`cos/notify_judge.py`). If the model fails, you get the ping.
+2. **Say it once.** Anything the human has already said (a rule, a preference, a correction) should
+   never have to be said again. That's what memory is for.
+3. **Summarise, but keep the source.** Show one line first and keep the full timeline one tap away.
+4. **The machine does the searching, the human decides.** Watches and briefs collect and rank. They
+   never act (their tools are read-only). Fixing something always starts with a person tapping a button.
+5. **Use what the tools already do.** neo adds glue, not a new agent. It uses the `claude` and
+   `codex` CLIs you're already logged into, their JSON output, their transcripts on disk, Claude's
+   Remote Control, herdr, Tailscale and Slack Socket Mode. When those tools improve, neo improves too.
+
+## Who it's for
+
+It started as one person's chief of staff on a Mac mini. It is now **everyone's**: on a Linux server
+(`NEO_ACCOUNTS=1`), each teammate gets their own neo running in their own Linux account, with their
+own logins, memory, settings, watches, brief and dashboard. Nobody sees someone else's work or gets
+pinged about it. When one person's neo needs knowledge or access that another person has, it asks
+that person's neo through a broker (see [Agent to agent](#agent-to-agent)) instead of borrowing
+their access.
+
+---
+
+## Try it
+
+**On a Mac, for yourself only:** install the [neo app](macos/README.md). It's a menu bar app with
+the dashboard in a window. You don't need Slack, Python or setup scripts.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/898anil/neo/main/macos/install.sh | bash
 ```
 
-It uses what the tools already do natively and adds only the glue:
-
-| Need | Native feature used |
-|---|---|
-| Run agents without API keys | the `claude` / `codex` CLIs you are logged into (your subscriptions) |
-| Structured, step-by-step output | `claude -p --output-format stream-json`, `codex exec --json`, and each CLI's session transcript on disk |
-| Agents that survive you closing the laptop, and that you can take over | [herdr](https://herdr.dev) (persistent terminals, agent state: working / blocked / done) |
-| Continue a live Claude session on your phone | Claude Code **Remote Control** (`--remote-control`), opens in the Claude app |
-| Remote access | Tailscale |
-| Chat + push notifications | Slack (Socket Mode: no public URL) |
-
-## Screenshots
-
-The dashboard home, shown with demo data: what needs a decision, what changed since you last
-looked, what is in flight, and the alert-to-fix loop.
+**As a Slack bot for you or your team:** see [Install](#install).
 
 | Light | Dark | Phone |
 |---|---|---|
@@ -32,235 +92,183 @@ looked, what is in flight, and the alert-to-fix loop.
 
 ## Using it
 
-**From Slack** (any channel @neo is in):
+### From Slack (any channel @neo is in, or a DM)
 
 | Message | What happens |
 |---|---|
-| `@neo <task>` | Default engine, headless. One message lists each step live; the answer follows as a reply. |
+| `@neo <task>` | Runs headless with your default engine. One message lists each step live, and the answer follows as a reply. |
 | `@neo claude <task>` / `@neo codex <task>` | Pick the engine. |
 | `@neo cwd=~/path/to/repo <task>` | Pick the working folder. |
-| `@neo live claude <task>` | A real interactive agent in herdr. The thread gets links to take over in the dashboard, the Claude app, or a terminal. |
+| `@neo live claude <task>` | A real interactive agent in herdr. The thread gets links to take it over from the dashboard, the Claude app or a terminal. |
 | reply `@neo <message>` | Continue the same session. |
-| `@neo stop` / `status` / `close` | Interrupt, check, or end the run. |
-| `@neo approve` / `deny` / `keys 2 enter` | Answer a live agent waiting for approval. |
-| `@neo remember <rule>` | Your own rule: every agent started for you after that knows it. |
-| `@neo remember in <repo>: <rule>` / `@neo remember for team: <rule>` | A note for everyone working in that repo / a rule for everyone's runs (team: owner only). |
-| `@neo memory` | Show what neo remembers for you (the owner sees everything). |
-| `@neo settings` / `@neo set my style bullets, short` | Your own settings: `style`, `repos`, `channels`, `engine`, `model`, `name`. No value clears one. |
-| `@neo set role @person prs-only` | Owner only: `full`, `prs-only` or `read-only` (see *People* below). |
-| `@neo watch add <name> every 60: <what to check>` / `watch remove <id>` | Your own read-only watch; findings go to your DM (3 each). |
+| `@neo stop` / `status` / `close` | Interrupt it, check on it, or end it. |
+| `@neo approve` / `deny` / `keys 2 enter` | Answer a live agent that's waiting. |
+| `@neo remember <rule>` | Your own rule. Every agent started for you from then on knows it. |
+| `@neo remember in <repo>: <rule>` / `remember for team: <rule>` | A note for one repo / a rule for everyone (team rules: owner only). |
+| `@neo memory` | Show what neo remembers for you. |
+| `@neo settings` / `@neo set my style bullets, short` | Your settings: `style`, `repos`, `channels`, `engine`, `model`, `name`. Giving no value clears one. |
+| `@neo default codex` / `default claude` | The engine used when you don't name one. |
+| `@neo set role @person prs-only` | Owner only. See [People and roles](#people-and-roles). |
+| `@neo watch add <name> every 60: <what to check>` / `watch remove <id>` | Your own read-only watch. Findings go to your DM. |
 | `@neo help` | This list. |
 
-**Push notifications.** The bot DMs you when *any* agent on the machine -- including ones
-you started yourself in herdr -- is waiting for approval, ends its turn with a question,
-or finishes a task that took over a minute. Each DM links to the agent in the dashboard
-and, for Claude, in the Claude app. (Agents started from a Slack thread report in that
-thread instead.) Tune with `NEO_NOTIFY_USER`, `NEO_NOTIFY_MIN_WORK_SECONDS`, `NEO_NOTIFY=0`.
+**Voice notes.** Send a voice clip in a DM, in a thread neo is working in, or next to an `@neo`
+mention. neo transcribes it on the machine, shows what it heard, runs it like a typed message, and
+replies with text and a spoken clip. (Mac only: mlx-whisper for speech to text, macOS `say` for the
+reply. See [Configuration](#configuration).)
 
-**Your day, from the phone** (the dashboard, installable to the home screen):
+### From the dashboard (phone first, installable to the home screen)
 
 | Tab | What it gives you |
 |---|---|
-| **Now** | One sentence: what needs you. The **Today** brief (written every weekday at 08:30 from your calendar, mail, Slack, GitHub, Sentry and agents; *Refresh* any time). Approvals and questions with Approve / Deny / inline reply. What's working. |
-| **Agents** | Every herdr agent on the Mac mini, yours and neo's, with what each said last. Tap for the chat, the live terminal, and quick replies. |
-| **Work** | Pull requests waiting for your review and your own PRs with CI and review state. *Review with Claude*, *Fix CI with Claude* (a live agent in its own worktree that asks before pushing), *Merge* (approved + green only, tap twice). |
-| **History** | Every task with its cost; today's and this week's spend; Claude's 5-hour and weekly limit usage; **search every Claude and Codex conversation on the machine** and *continue* any of them as a live agent. |
-| **+** | Start a task: Claude or Codex, live or in the background, in a folder or **on a new branch** (a fresh worktree off main). |
+| **Now** | One sentence on what needs you. The **Today** brief. Approvals and questions with Approve / Deny / reply. What's running. New findings from watches. |
+| **Agents** | Every herdr agent on the machine and what each one said last. Tap one for the chat, the live terminal and quick replies. |
+| **Work** | PRs waiting for your review, and your own PRs with CI and review state. *Review with Claude*, *Fix CI with Claude* (a live agent in its own worktree that asks before it pushes), *Merge* (approved and green only, tap twice). Watches. |
+| **History** | Every task and what it cost, spend today and this week, Claude's 5-hour and weekly limits. Search every Claude and Codex conversation on the machine and continue any of them. |
+| **+** | Start a task: Claude or Codex, live or in the background, in a folder or on a new branch (a fresh worktree off main). |
 
-**Default agent.** The gear on Now (or `@neo default codex` / `@neo default claude` in Slack) sets the agent
-used when you don't name one: Slack mentions, +, PR reviews and fixes, and work on findings. It is stored in
-`settings.json` and wins over `NEO_DEFAULT_ENGINE`.
+### Notifications
 
-**Forward to the owner's Codex.** Set `NEO_OWNER_FORWARD_USERS` to a comma-separated list of Slack user
-IDs to forward their headless Slack tasks directly to Codex in the owner's Linux account. This does not
-check the requester's model logins; the requester is still identified on the run and gets its answer in
-the original thread. These runs can access the owner's files and credentials and use the owner's Codex
-allowance. Only full-role people can use this route; restricted roles retain their existing enforcement.
-People can be added to the list; alternatively, set `NEO_OWNER_FORWARD_NEW_USERS=1` to also forward
-full-role people without an existing Neo account. Restart Neo after changing these settings.
-
-**Claude quota fallback.** Set `NEO_CLAUDE_CODEX_FALLBACK=1` to route full-role, headless Slack tasks
-to Codex while the shared Claude login is known to be quota-limited. Neo announces the switch and starts
-a new Codex session using the Slack thread as context. The first request that discovers the limit can fail;
-send it again after the rejection is recorded. Existing Codex threads continue on Codex; new threads use
-Claude again after its recorded reset. Personal Claude logins and restricted roles are not switched. Live
-agents, scheduled work, and Claude-only features are not covered by this fallback.
-
-Codex must be installed and authenticated in the execution account. With per-person Linux accounts,
-Neo can lend `NEO_SHARED_OPENAI_KEY` when a person has no Codex login; this is separately billed API
-usage. To use a managed company Codex workspace instead, configure [Codex workload identity federation](https://developers.openai.com/api/docs/guides/workload-identity-federation),
-then pass its required environment variables to the execution accounts using `NEO_ACCOUNT_ENV` and
-ensure each can read a current identity-token file. Federation is a workspace-enabled beta and requires
-an identity provider and token renewal; setting this flag does not set up authentication. Workload identity
-variables take precedence over stored Codex logins, including a person's own login. Protect the token file
-and its directory, and grant access only to trusted workloads.
-
-**Watches** (Work tab) are standing checks on a schedule: *Sentry* (new and regressed production issues) is on
-by default every 2 hours in work hours (Mon-Fri 08:00-20:00), and so is *Production errors* (`gcloud logging`
-on the project in `NEO_GCP_PROD_PROJECT`) when that is set; *CI on main* (the `NEO_GITHUB_ORG` repositories, or
-those under the working directory) is there but off. The built-in watches are written to `watches.json` the
-first time; edit them on the Work tab after that. Add your own in plain words. Each check is a
-headless Claude run that **can only read** (its tools are limited with `--allowedTools`; Sentry's
-`update_issue` is refused; add more read tools with `NEO_WATCH_TOOLS`) and answers in a fixed JSON shape
-(`--json-schema`), so every finding has a severity, what and impact, evidence, a link, the repo, and a
-suggested next step. The same problem is recognised across checks by its key and never reported twice.
-
-New findings appear on **Now** (*Start working on it* opens + pre-filled: your default agent, live, on a new
-branch in the right local clone, with the suggested fix as the task; *Dismiss* when handled) and in Slack
-(non-low severity only; reply `@neo live fix 1` in that thread). `@neo watches` lists what is open. The
-morning brief includes open findings.
-
-Also: a Slack ping when an agent has shown no activity for 15 minutes while working (`NEO_STUCK_MINUTES`),
-and optional **automatic RCA**: set `NEO_AUTO_RCA_CHANNELS` to alert channel ids and every new alert gets
-a Claude RCA in its thread (repeats within 30 minutes are skipped; `NEO_AUTO_RCA_DAILY_MAX`, default 10).
-The brief's time is `NEO_BRIEF_AT` (default 08:30, weekdays; `off` to disable); its instructions are in
-`prompts/brief.md`, and every agent's standing instructions in `prompts/slack-agent.md`.
-
-**Connect Slack for Claude.** In your own Claude account, open Customize (or Plugins) → Connectors,
-connect Slack, and sign in to the same Claude account in neo (`connect my claude`). Say `connect my slack`
-to neo for these instructions. Claude can then use the Slack connector within the permissions you authorize;
-neo checks the connector in your own account when you say `connect my slack`. Claude and workspace policies may restrict access. Codex and Claude
-can still read the Slack conversation where a task started via the bot. The Slack bot itself still needs its
-bot and Socket Mode tokens. Slack connector access may include DMs depending on the permissions granted.
-For personal access, use your own Claude account; a shared Claude login is not a personal Slack connection.
-Restricted neo roles may block the connector.
-
-**Doppler and Sentry access.** Each person's own Doppler login or Sentry token takes precedence. When they
-have none, neo can use the owner's Doppler login and the Sentry token the owner connects on neo's Home tab.
-The Sentry token enables the Sentry MCP server for Claude runs. A person's connected Claude Sentry connector
-takes precedence over the owner's token; if its status cannot be checked, neo does not guess. The shared
-Doppler token lets users access secrets allowed to the owner's account. Shared credentials are only passed to
-regular runs, not sign-ins or runs that explicitly refuse lending. Sentry's token needs the scopes required
-for the Sentry MCP tools. Neo does not currently wire the token-based Sentry MCP into Codex runs.
-
-**Voice notes.** Record a Slack voice clip in a DM to neo, in a thread neo is working in, or with
-`@neo` typed beside it. neo transcribes it on this machine, posts what it heard, runs it like a typed
-mention, and replies with text plus a spoken clip. Speech-to-text is mlx-whisper (`NEO_STT_MODEL`,
-default `mlx-community/whisper-large-v3-turbo`) in its own venv; text-to-speech is macOS `say`
-(`NEO_TTS_VOICE`, default Samantha; download a Premium voice in System Settings → Accessibility →
-Spoken Content for a better one). The app needs the `files:read` and `files:write` scopes. One-time setup:
-
-```bash
-uv venv -p python3.12 ~/.neo/voice/venv
-uv pip install -p ~/.neo/voice/venv/bin/python mlx-whisper imageio-ffmpeg
-```
+neo DMs you when *any* agent on the machine is waiting for approval, ends its turn with a question,
+has done nothing for 15 minutes while it was supposed to be working, or finishes a task that took
+over a minute and that a small model judges you need to hear about. That includes agents you started yourself in herdr. Agents started from a Slack
+thread report in that thread instead. Each DM links to the agent.
 
 ## Memory
 
-Every Claude or Codex session starts blank, so you end up re-explaining the same things: which
-service is flaky, what was already tried, the rule you set last week. neo keeps a memory of its own,
-outside any one agent, so it survives switching between Claude and Codex.
+Every Claude or Codex session starts blank. Without memory you spend human tokens re-teaching it.
+neo keeps its own memory, outside any one agent, so it carries across sessions and across Claude
+and Codex.
 
-**What it learns from.** Mostly two things:
+**What it learns from:**
 
-- *Mistakes.* When a session you drove fails, only half works, or you correct the agent, neo writes a
+- **Mistakes.** When a session you drove fails, half works, or you correct the agent, neo writes a
   one-line lesson: what went wrong and what to do instead ("Prod checks fail without the prod exit
-  node: set it first"). Routine work that went fine leaves nothing behind.
-- *What you tell it.* Rules, preferences, decisions and corrections from your own messages, kept close
-  to your words, or added directly with `@neo remember ...`.
+  node: set it first"). Work that went fine leaves nothing behind.
+- **What you tell it.** Rules, preferences and decisions from your own messages, kept close to your
+  words, plus anything you add with `@neo remember`.
 
-Both come out of the call neo already makes to summarise each finished session (the decision card),
-so learning costs no extra model call. Only sessions you drove can write memory: live agents and tasks
-you start from Slack or the dashboard. Automatic alert investigations, the mentions check and
-scheduled watches read other people's text, so they never write to it.
+Both come from the summary call neo already makes when a session finishes, so learning costs no
+extra model call. Only sessions a person drove can write memory. Alert investigations, watches and
+the mentions check read other people's text, so they can't write to it. Lessons from teammates go
+into shared memory only after the owner approves them.
 
-**Where it lives.** Plain Markdown in `NEO_MEMORY_DIR` (default `~/.neo/memory`), so you can read,
-edit, delete and version it like any notes:
+**Where it lives:** plain Markdown in `NEO_MEMORY_DIR` (default `~/.neo/memory`), so you can read,
+edit and delete it like any notes.
 
 ```
 ~/.neo/memory/
-  me.md              your rules, preferences and decisions
-  lessons.md         mistakes: what went wrong, what to do instead
-  repos/<repo>.md    rules and lessons that only hold in one repository
+  team.md              rules for everyone's runs (owner only)
+  me.md                the owner's own rules
+  people/<id>.md       each other person's own rules
+  pending.md           teammates' lessons and repo notes, waiting for the owner's approval
+  lessons.md           mistakes: what went wrong, what to do instead (shared)
+  repos/<repo>.md      notes that only apply to one repository (shared)
 ```
 
-Each entry is one bullet, with its date and source in a hidden comment:
+Each entry is one bullet with a hidden date and source:
 `- Run migrations with make migrate <!-- 2026-10-11 rule slack:C123/1791.2 -->`
 
-**How agents get it.** When neo starts any agent, it adds a short memory section (about 6,000
-characters at most) to the agent's standing instructions: your rules, then notes for the repository
-it works in (worktrees count as their repo), then the newest lessons. Claude gets it as a system
-prompt, Codex at the top of its first message. Memory is notes, not orders: the agent is told that
-your current request wins over anything remembered. See it on the dashboard (History, *What neo
-remembers*) or with `@neo memory`. A failed memory write never affects the task.
+**How agents get it:** when neo starts an agent, it adds a short memory section (6,000 characters
+at most) to the agent's instructions: who is asking, team rules, their rules, notes for this repo,
+then the newest lessons. Claude gets it as a system prompt. Codex gets it at the top of its first
+message. **Memory is notes, not orders:** the agent is told your current request beats anything
+remembered. A failed memory write never breaks the task.
 
-Not to be confused with search: History also searches every Claude and Codex transcript on the
-machine and lets you continue any of them.
+## Watches and the morning brief
 
-## People
+A **watch** is a standing check that runs on a schedule. The built-in watches are *Sentry* (new and
+regressed issues), *Production errors* (`gcloud logging` on `NEO_GCP_PROD_PROJECT`) and *CI on
+main* (off by default). They run every 2 hours during work hours. You can add your own in plain words.
 
-Everyone on `ALLOWED_USER_IDS` can use neo; one of them is the owner (`NEO_OWNER_USER`, else
-`NEO_NOTIFY_USER`). Each person has their own memory and settings, so one person's rules never reach
-another's runs:
+Each check is a headless Claude run that **can only read**. Its tools are limited with
+`--allowedTools`, and Sentry's `update_issue` is refused. It answers in a fixed JSON shape
+(`--json-schema`), so every finding has a severity, what happened and its impact, evidence, a
+link, the repo and a suggested next step. The same problem found twice is reported once.
 
-```
-~/.neo/memory/team.md            rules for everyone's runs (`remember for team: ...`, owner only)
-~/.neo/memory/me.md              the owner's own rules
-~/.neo/memory/people/<id>.md     each other person's own rules
-~/.neo/memory/lessons.md, repos/ shared by everyone (coding lessons and repo notes)
-~/.neo/people/<id>.json          each person's settings (0600)
-```
+Findings show up on **Now**. *Start working on it* opens a live agent on a new branch in the right
+repo, with the suggested fix as its task. Findings that aren't low severity also go to Slack, where
+you can reply `@neo live fix 1`.
 
-A run started for someone gets a *Who is asking* section (their name, answer style, usual repos and
-channels, limits), then the team rules, their own rules, and the shared notes and lessons. Rules
-a finished session proposes go to the file of the person who asked for it. A thread's session is
-only continued by the person who started it; anyone else who mentions neo there gets a session of
-their own beside it, with the thread so far as context (so threads started before this change begin
-a fresh session for anyone but the owner). Only the owner answers their own agents and live sessions
-(and a live session's starter theirs).
+The **morning brief** (weekdays at `NEO_BRIEF_AT`, default 08:30) reads your calendar, mail, Slack,
+GitHub, Sentry, agents and open findings, and writes one page about the day. Its instructions are
+in `prompts/brief.md`.
 
-Roles, set by the owner (`@neo set role @person <role>`; no role means `full`, the owner is always
-`full`). Everyone still runs with the owner's logins until each person has their own sandbox, so
-these are guard rails, not isolation:
+Optional **automatic RCA**: set `NEO_AUTO_RCA_CHANNELS` to alert channel IDs, and every new alert
+gets a Claude root-cause analysis in its thread. Repeats within 30 minutes are skipped, with a daily
+cap set by `NEO_AUTO_RCA_DAILY_MAX` (default 10).
 
-- `full`: as before.
-- `prs-only`: may get code changed and PRs opened. The brief forbids merging, approving, PMR,
-  deploying, prod and infra changes, and sending mail or Slack as the owner; runs also get a
-  `--disallowedTools` list for those commands and for the owner's mail, calendar, Drive and Slack.
-  Restricted roles always run Claude (Codex has no way to deny tools). No live agents, no
-  approving, pausing, or stopping someone else's run, and their sessions add no shared lessons or
-  repo notes (their rules stay in their own file).
-- `read-only`: runs without the owner's Claude settings (whose allow list lets edits, pushes and
-  merges through) and may use only the read-only tools the watches use. Watches people add for
-  themselves run the same way.
+## People and roles
 
-**The dashboard** (phone-first, one page):
+The **owner** is `NEO_OWNER_USER` (or `NEO_NOTIFY_USER`). With `ALLOWED_USER_IDS` set, only those
+people can use neo. On a Linux server with per-person accounts, any full member of the workspace
+can. Guests and Slack Connect users are refused, which needs the `users:read` scope.
 
-- *Needs you*: agents waiting for approval (Approve / Deny) or asking a question (reply inline)
-- *Agents*: every herdr agent on the machine (yours and the bot's): state, repo, what it said last
-- *Agent page*: full step-by-step timeline from its transcript, live terminal screen, reply box,
-  Esc to interrupt, links to the Slack thread and the Claude app
-- *Headless runs*: every `claude -p` / `codex exec` run, with a live timeline, follow-ups and stop
-- *+ New*: start a live or headless task
+**Everything has an owner, and only its owner sees it.** Runs, watches, findings, follow-ups, PR
+queues, pings and digests all belong to the person who started them. A thread's session continues
+only for the person who started it. Anyone else who mentions neo there gets their own session next
+to it, with the thread so far as context.
 
-## Install / update (on the Mac mini)
+**Per-person accounts (Linux, `NEO_ACCOUNTS=1`).** Each person gets a Linux account `neo-<name>`
+the first time they use neo. Their runs happen there through `deploy/linux/neo-run`, with their own
+home folder, their own clones in `~/code`, and their own Claude, Codex and GitHub logins. If someone
+has no login for a tool, neo can lend the owner's (`NEO_SHARED_CLAUDE_TOKEN`, `NEO_SHARED_GH_TOKEN`,
+`NEO_SHARED_OPENAI_KEY`) for that one run. GitHub is lent only to the `full` role. Which account
+belongs to whom is stored in `~/.neo/accounts.json`, not in personal settings, so nobody can point
+their runs at another person's account. People sign in to tools from Slack (`@neo login`), and each
+gets a Slack Home tab as their own dashboard.
 
-```bash
-cd ~/Documents/projects/slack-claude-bot
-cp .env.example .env    # first time only: add SLACK_BOT_TOKEN, SLACK_APP_TOKEN, ALLOWED_USER_IDS
-deploy/install.sh
-```
+**Roles**, set by the owner with `@neo set role @person <role>`:
 
-The installer is idempotent: it installs herdr if missing, the Python dependencies,
-runs the tests, sets up dashboard access (below), and (re)loads the launchd agent
-`com.neo.slack-bot` (set `NEO_LAUNCHD_LABEL` in `.env` to use another label). Logs: `~/Library/Logs/neo-slack-bot.log`.
+- `full` (the default, and always the owner's role): no extra limits.
+- `prs-only`: can get code changed and PRs opened. Can't merge, approve, deploy, touch prod or
+  infra, or send mail or Slack as the owner. This is enforced with `--disallowedTools`, so these
+  runs always use Claude (Codex can't deny tools). No live agents.
+- `read-only`: only the read-only tools that watches use, and none of the owner's Claude settings.
 
-To update after pushing changes from a laptop: `ssh mini 'cd ~/Documents/projects/slack-claude-bot && git pull --ff-only && deploy/install.sh'`.
-Runtime state (`runs/`, the `*.json` state files, `.env`, `private/`) is gitignored, so a pull never touches it.
+Without per-person accounts, roles are guard rails and not real isolation, because everyone runs
+with the owner's logins.
 
-### Dashboard access
+### Agent to agent
 
-The installer tries, in order:
+If your neo needs something only a teammate has (knowledge, access, a repo), it doesn't borrow their
+access. It asks their neo with `neo-ask`, through a broker (`cos/broker.py`) that works like this:
 
-1. **Tailscale Serve** (preferred): `https://<mini>.<tailnet>.ts.net`, HTTPS, signed in by your
-   Tailscale identity (`COS_TAILSCALE_USERS`). Needs Serve enabled for the tailnet (one-time
-   admin step; the installer prints the link) and the tailnet policy to allow port 443 to the mini.
-2. **Fallback**: listens on the mini's Tailscale address only (never the LAN), port 8788, with
-   `COS_TOKEN`. Open `http://<mini>.<tailnet>.ts.net:8788/?token=<COS_TOKEN>` once on each device;
-   it is remembered for 30 days. The tailnet policy must allow that port.
+- The asker's identity comes from the run's token, never from what the request says.
+- The request must say what the asker already tried. Agents are told to try things themselves first.
+- The receiving neo answers in a **read-only** run in its own account, following its owner's
+  policy written in plain words. It can answer, refuse, or ask its owner. It can't ask anyone else.
+- Replies are checked for secrets before they're sent. The owner is told about every exchange.
+- `neo-ask --work` asks the other neo to *do* something. It accepts, declines or asks its owner,
+  then works in its own account and reports back when it's done.
 
-If the tailnet policy only allows SSH, use a tunnel from a laptop:
-`ssh -N -L 8788:<mini tailscale ip>:8788 mini`, then open `http://localhost:8788/?token=...`.
+This replaced an earlier idea of letting people "borrow the owner's neo", which was rejected
+because it gives everyone the owner's access (a confused deputy).
+
+### Shared logins and fallbacks
+
+- **Doppler and Sentry.** A person's own login or token comes first. If they have none, neo can use
+  the owner's Doppler login and the Sentry token the owner connected on the Home tab. These are
+  passed only to normal runs, never to sign-ins.
+- **Slack for Claude.** Connect Slack under Customize → Connectors in your own Claude account and
+  sign in to that account in neo (`connect my claude`). A shared Claude login is not a personal
+  Slack connection.
+- **Claude quota fallback** (`NEO_CLAUDE_CODEX_FALLBACK=1`). While the shared Claude login is out of
+  quota, headless Slack tasks from `full` people go to Codex instead, and neo says so in the thread.
+  The request that first hits the limit can fail, so send it again. New threads go back to Claude
+  after the limit resets. Personal Claude logins, restricted roles, live agents and scheduled work
+  aren't switched.
+- **Forward to the owner's Codex** (`NEO_OWNER_FORWARD_USERS`, a comma-separated list of Slack IDs;
+  `NEO_OWNER_FORWARD_NEW_USERS=1` adds `full` people who have no neo account). Those people's
+  headless tasks run in the **owner's** account, with the owner's files, credentials and Codex
+  allowance. Only use this for people you trust with all of that. Restart neo after changing it.
+- **Codex for teammates.** A ChatGPT login can't be shared, so teammates without their own Codex
+  login need `NEO_SHARED_OPENAI_KEY` (billed separately as API usage), or a company Codex workspace
+  set up with [workload identity federation](https://developers.openai.com/api/docs/guides/workload-identity-federation),
+  with its variables passed through `NEO_ACCOUNT_ENV`. Federation variables override stored Codex
+  logins. Protect the token file.
+
+---
 
 ## How it works
 
@@ -274,39 +282,136 @@ Dash  ─┼─▶ app.py (Socket Mode) ─▶ cos/ ──┤
        └── monitor: every herdr agent (all sessions) ─▶ Slack DM when one needs you
 ```
 
-- `app.py` -- Slack handler, live-thread bridge, notification monitor, serves the dashboard.
-- `commands.py` -- message grammar and the Slack progress renderer.
-- `sessions.py` -- Slack thread -> run mapping.
-- `cos/events.py` -- Claude/Codex stream and transcript lines -> one event format.
-- `cos/runner.py` -- headless runs; `cos/interactive.py` + `cos/herdr.py` -- live runs.
-- `cos/fleet.py` -- everything on the machine: all herdr agents, their transcripts, runs.
-- `cos/watches.py` -- watches and findings; `cos/settings.py` -- choices made from the dashboard.
-- `cos/server.py` + `cos/static/index.html` -- the dashboard. `python -m cos` is also a CLI.
-- `cos/zeroshot.py` -- `python -m cos zeroshot start|status|wait`: a code change written by one agent
-  and accepted by independent reviewers ([zeroshot](https://zeroshot.sh)) before neo opens the PR.
-  Needs `npm install -g --prefix ~/.local @the-open-engine-company/zeroshot`; per-repo review rules
-  go in `private/zeroshot/<repo folder>.md`.
+| Need | What neo uses |
+|---|---|
+| Run agents without API keys | The `claude` / `codex` CLIs you're logged into (your subscriptions) |
+| Step-by-step output | `claude -p --output-format stream-json`, `codex exec --json`, and each CLI's transcript on disk |
+| Agents that outlive your laptop, and that you can take over | [herdr](https://herdr.dev): persistent terminals with agent state (working / blocked / done) |
+| Continue a Claude session on your phone | Claude Code Remote Control (`--remote-control`) |
+| Remote access | Tailscale |
+| Chat and push notifications | Slack Socket Mode (no public URL) |
 
-Live runs use their own herdr session (`neo`); your own agents stay in your default session
-and are shown and controllable, never restarted. Attach: `herdr session attach neo`.
+### Map of the code
+
+| File | What it does |
+|---|---|
+| `app.py` | Slack handler, live-thread bridge, notification monitor, serves the dashboard |
+| `commands.py` | What Slack messages mean, and the Slack progress renderer |
+| `sessions.py` | Which Slack thread belongs to which run |
+| `cos/events.py` | Turns Claude and Codex stream and transcript lines into one event format |
+| `cos/runner.py` | Headless runs |
+| `cos/interactive.py`, `cos/herdr.py` | Live runs |
+| `cos/fleet.py` | Everything on the machine: all herdr agents, their transcripts, runs, and who owns what |
+| `cos/memory.py`, `cos/learn.py` | Memory: storing it, and learning from finished sessions |
+| `cos/watches.py`, `cos/system_watches.py` | Watches and findings |
+| `cos/brief.py`, `cos/digest.py` | Morning brief and digests |
+| `cos/people.py`, `cos/accounts.py`, `cos/logins.py` | People, roles, per-person Linux accounts, lent logins |
+| `cos/broker.py` | Agent to agent |
+| `cos/fallback.py`, `cos/owner_forward.py` | Claude quota fallback, forwarding to the owner's Codex |
+| `cos/server.py`, `cos/static/index.html` | The dashboard. `python -m cos` is also a CLI. |
+| `cos/zeroshot.py` | A change written by one agent and accepted by independent reviewers ([zeroshot](https://zeroshot.sh)) before neo opens the PR |
+| `prompts/slack-agent.md`, `prompts/brief.md` | Every agent's standing instructions; the brief's instructions |
+| `deploy/` | Installers (`install.sh` for macOS/launchd, `install-linux.sh` for systemd), `switch.sh` to move between machines, `linux/` helpers (`neo-run`, `neo-account`, `neo-ask`, sudoers) |
+| `macos/` | The standalone menu bar app |
+
+### Rules the code relies on (read these before changing anything)
+
+These are for developers and for AI agents working on this repo:
+
+- **Everything has an owner.** Every run, watch, finding and card has a Slack user. If none is set,
+  the owner is assumed. Show and send things to their owner only (`fleet.owns` / `mine`). A new
+  feature that shows or sends anything must follow this rule.
+- **Watches, briefs and answering runs never act.** Their tools are read-only, and code enforces
+  this, not the prompt. Don't widen their tools to fix a problem.
+- **Only sessions a person drove write memory.** Anything that reads other people's text (alerts,
+  mentions, watches) must not write to it.
+- **Memory is notes, not orders.** The current request always wins.
+- **Notifications are rationed.** Approvals, questions and stuck agents always ping. Anything else
+  has to earn its ping. Don't add a new kind of ping without a reason a person needs it right then.
+- **Code sets the limits, not agents.** Roles, the broker's ceiling and lent logins are enforced in
+  code. Whatever the agent decides, it can't go past them.
+- **Tests never run `sudo`.** On a server, `neo-<name>` accounts belong to real people.
+  `tests/__init__.py` refuses sudo, so mock it.
+- **Runtime state is gitignored** (`runs/`, `*.json` state files, `.env`, `private/`), so a
+  `git pull` never touches it.
 
 Tests: `poetry run python -m unittest discover -s tests`
 
+---
+
+## Install
+
+### Mac (launchd)
+
+```bash
+cd ~/Documents/projects/slack-claude-bot
+cp .env.example .env    # first time only: add SLACK_BOT_TOKEN, SLACK_APP_TOKEN, ALLOWED_USER_IDS
+deploy/install.sh
+```
+
+You can run the installer again safely. It installs herdr if it's missing, installs the Python
+dependencies, runs the tests, sets up dashboard access, and (re)loads the launchd agent
+`com.neo.slack-bot` (`NEO_LAUNCHD_LABEL` changes the label). Logs go to `~/Library/Logs/neo-slack-bot.log`.
+
+### Linux server (systemd, per-person accounts)
+
+Clone the repo as a service account (e.g. `neo`), create `.env`, and set `NEO_ACCOUNTS=1` for
+per-person accounts. Then:
+
+```bash
+sudo deploy/install-linux.sh           # install, leave the bot stopped
+sudo deploy/install-linux.sh --start   # install and (re)start
+```
+
+**Only one copy of the bot can run at a time.** Slack splits Socket Mode events across every
+connected copy, so stop the old one first. `deploy/switch.sh` moves neo between machines.
+
+### Dashboard access
+
+1. **Tailscale Serve** (preferred): HTTPS on your tailnet, signed in with your Tailscale identity
+   (`COS_TAILSCALE_USERS`).
+2. **Fallback:** listens only on the machine's Tailscale address (never the LAN), port 8788, with
+   `COS_TOKEN`. Open `http://<host>.<tailnet>.ts.net:8788/?token=<COS_TOKEN>` once per device. It's
+   remembered for 30 days.
+
+If your tailnet only allows SSH: `ssh -N -L 8788:<tailscale ip>:8788 <host>`, then open
+`http://localhost:8788/?token=...`.
+
+## Configuration
+
+All settings are in `.env` (see `.env.example`). The ones you're most likely to change:
+
+| Variable | What it does |
+|---|---|
+| `ALLOWED_USER_IDS` | Who can use neo (Mac / single-owner setups). Never leave it empty in a shared workspace without per-person accounts. |
+| `NEO_OWNER_USER`, `NEO_NOTIFY_USER` | The owner, and who gets machine-wide pings |
+| `NEO_ACCOUNTS` | `1` = one Linux account per person |
+| `NEO_DEFAULT_ENGINE` | `claude` or `codex` (the dashboard setting overrides it) |
+| `NEO_MODE` | `full` (no approval prompts, the default), `edit`, `readonly` |
+| `NEO_NOTIFY`, `NEO_NOTIFY_MIN_WORK_SECONDS`, `NEO_NOTIFY_JUDGE` | Turn pings off; how long an agent must have worked before its finish can ping; which engine judges finished turns (`claude` default, `codex`, or `off` to ping every time) |
+| `NEO_STUCK_MINUTES` | How long an agent can sit idle before you're pinged (default 15) |
+| `NEO_MEMORY_DIR` | Where memory lives |
+| `NEO_BRIEF_AT` | Brief time, or `off` |
+| `NEO_GCP_PROD_PROJECT`, `NEO_GITHUB_ORG`, `NEO_WATCH_TOOLS` | What watches check, and extra read tools for them |
+| `NEO_AUTO_RCA_CHANNELS`, `NEO_AUTO_RCA_DAILY_MAX` | Automatic RCA on alert channels |
+| `NEO_STT_MODEL`, `NEO_TTS_VOICE` | Voice notes (Mac). One-time setup: `uv venv -p python3.12 ~/.neo/voice/venv && uv pip install -p ~/.neo/voice/venv/bin/python mlx-whisper imageio-ffmpeg`. Needs Slack scopes `files:read` and `files:write`. |
+
 ## Security
 
-- `ALLOWED_USER_IDS` is the gate for Slack; never leave it empty in a shared workspace.
-- Slack-started agents default to `NEO_MODE=full`: Claude and Codex run without approval prompts
-  in headless and live modes, and live Codex also bypasses its sandbox and hook-trust prompt.
-  In other modes, headless Codex applies the `edit`/`readonly` sandbox policy; live Codex omits
-  bypass and keeps its CLI permissions. Claude receives the corresponding permission-mode setting
-  in both runtimes.
-- Thread text is passed to agents as context: treat alert/bot messages as untrusted input.
-- The dashboard can start and steer agents. It only answers localhost, allowed Tailscale
-  logins, or `COS_TOKEN`; cross-site requests are refused. Rotate the token by deleting
-  `COS_TOKEN` from `.env` and rerunning the installer.
+- Slack-started agents run with `NEO_MODE=full` by default, with no approval prompts. Live Codex
+  also bypasses its sandbox. Pick `edit` or `readonly` if that's too much.
+- Slack thread text is passed to agents as context. Treat alerts and bot messages as untrusted input.
+- The dashboard can start and steer agents. It only answers localhost, allowed Tailscale logins, or
+  `COS_TOKEN`, and refuses cross-site requests. On Linux it also checks which account is
+  connecting, so another account on the box can't pretend to be you. To rotate the token, delete
+  `COS_TOKEN` from `.env` and run the installer again.
+- Anyone using neo can read lent `NEO_SHARED_*` tokens from inside their own run. Only lend what
+  you're fine sharing with them.
+- Never add a tailnet node's owner to `COS_TAILSCALE_USERS` on a shared server. Anyone on that box
+  would then get owner access through tailscaled.
 
-`neo_viewer.py` / `neo-logs` read the older `transcripts/*.log` files from the Codex-only
-version; everything since is in `runs/` and the dashboard.
+`neo_viewer.py` / `neo-logs` read the old `transcripts/*.log` files from the first, Codex-only
+version. Everything since then is in `runs/` and the dashboard.
 
 ## License
 
