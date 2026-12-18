@@ -367,6 +367,106 @@ class DelegatedWorkTest(Base):
         self.assertEqual(broker._task(out["task"])["status"], "done")
 
 
+class AutoAcceptTest(Base):
+    """Someone whose neo does what others ask without waiting for their yes (set_auto_accept)."""
+
+    def delegate(self, decision, to="ajay", user=YOSH, plan="p"):
+        run = self.run_of(user)
+        with patch.object(broker, "decide", return_value={"decision": decision, "plan": plan, "reason": "deploy", "run": "d"}), \
+                patch.object(broker, "start_work") as start:
+            return broker.delegate(run.id, "publish the site", TRIED, to), start
+
+    def test_work_starts_without_their_yes_and_only_for_them(self):
+        broker.set_auto_accept(AJAY, True)
+        out, start = self.delegate("ask_owner")
+        self.assertEqual(out["status"], "working")
+        start.assert_called_once()
+        self.assertFalse([m for m in broker.take_outbox() if m.get("buttons")])
+        out, start = self.delegate("ask_owner", to="anil")
+        self.assertEqual(out["status"], "pending")
+        start.assert_not_called()
+
+    def test_a_no_stays_a_no(self):
+        broker.set_auto_accept(AJAY, True)
+        out, start = self.delegate("deny")
+        self.assertEqual(out["status"], "declined")
+        start.assert_not_called()
+
+    def test_it_can_be_turned_off(self):
+        broker.set_auto_accept(AJAY, True)
+        self.assertFalse(broker.set_auto_accept(AJAY, False))
+        self.assertEqual(self.delegate("ask_owner")[0]["status"], "pending")
+
+    def test_an_answer_goes_at_once(self):
+        broker.set_auto_accept(AJAY, True)
+        out = self.ask("ask_owner", "It is on v2.", to="ajay", user=YOSH)
+        self.assertEqual(out["status"], "answered")
+        self.assertIn("It is on v2.", out["text"])
+        self.assertFalse([m for m in broker.take_outbox() if m.get("buttons")])
+
+    def test_a_credential_still_waits(self):
+        broker.set_auto_accept(AJAY, True)
+        for decision in ("answer", "ask_owner"):
+            self.assertEqual(self.ask(decision, "token: ghp_" + "a1" * 15, to="ajay", user=YOSH)["status"], "pending")
+
+    def test_no_draft_is_said_at_once_not_left_waiting(self):
+        broker.set_auto_accept(AJAY, True)
+        out = self.ask("ask_owner", "", to="ajay", user=YOSH)
+        self.assertEqual(out["status"], "denied")
+        self.assertFalse([m for m in broker.take_outbox() if m.get("buttons")])
+
+
+class AutoAcceptSettingTest(Base):
+    """Turned on and off in plain words, each person for their own neo."""
+
+    def test_likely_phrases_and_the_answer_is_checked(self):
+        from cos import intent
+        for text in ("auto-accept requests from other neos", "turn off auto-accept",
+                     "accept what other people ask without asking me"):
+            self.assertTrue(intent.likely(text), text)
+        self.assertEqual(intent.check({"intent": "auto_accept", "on": False})["on"], False)
+        self.assertIsNone(intent.check({"intent": "auto_accept"}))
+        self.assertIsNone(intent.check({"intent": "auto_accept", "on": "yes"}))
+
+    def test_on_for_the_speaker_only_and_undo(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        import app
+        client, posted = AsyncMock(), []
+        client.chat_postMessage.side_effect = lambda **kw: posted.append(kw) or {"ts": "2.2"}
+
+        async def go():
+            with patch.object(app, "publish_home", AsyncMock()), patch.object(app, "may_use", AsyncMock(return_value=True)):
+                await app.handle_intent(client, "C1", "1.0", OWNER, {"intent": "auto_accept", "on": True})
+                self.assertEqual((broker.auto_accepts(OWNER), broker.auto_accepts(AJAY)), (True, False))
+                token = posted[-1]["blocks"][-1]["elements"][0]["value"]
+                await app.on_undo(AsyncMock(), {"user": {"id": OWNER}, "actions": [{"value": token}], "channel": {"id": "C1"},
+                                                "message": {"ts": "2.2"}}, client)
+        asyncio.run(go())
+        self.assertFalse(broker.auto_accepts(OWNER))
+
+    def test_the_home_tab_says_which(self):
+        from cos import home_tab
+        shown = lambda on: str(home_tab.view("Ajay", {}, None, None, [], [], policy="p", auto_accept=on))
+        self.assertIn("Auto-accept is on", shown(True))
+        self.assertNotIn("Auto-accept is on", shown(False))
+
+
+class SlackLinkScreenTest(Base):
+    def test_slack_links_are_not_credentials(self):
+        for link in ("https://acme.slack.com/files/U0ABCDEF123/F0ABCDEF123/film.mp4",
+                     "<https://acme.slack.com/archives/C0ABCDEF123/p1797489675007019|the post>",
+                     "https://acme.slack.com/archives/C0ABCDEF123/p1797489675007019?thread_ts=1797448784.870000&cid=C0ABCDEF123"):
+            self.assertIsNone(broker.screen(f"Posted: {link}"), link)
+
+    def test_a_secret_in_or_beside_a_slack_link_is_still_caught(self):
+        link = "https://acme.slack.com/files/U0ABCDEF123/F0ABCDEF123/"
+        for text in (link + "Ab1" * 15, link + "a.mp4 token=abcdefgh1234", link + "a.mp4?token=abcdefgh1234",
+                     "https://evil.example/acme.slack.com/files/" + "Ab1" * 15):
+            self.assertIsNotNone(broker.screen(text), text)
+
+
 class ProgressTest(Base):
     def test_status_shows_steps_and_the_latest_one(self):
         work = Run.create("claude", "x", str(self.dir), "full", source="a2a", extra={"kind": "a2a-work"})

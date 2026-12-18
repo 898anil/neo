@@ -21,7 +21,7 @@ from .runner import claude_available, cli_path
 MODEL = os.environ.get("NEO_INTENT_MODEL", "claude-haiku-5-5")
 MAX_CHARS = 400  # a longer message is a task, not a request about neo
 INTENTS = ("none", "connect", "disconnect", "connections", "brief_time", "digest_time", "watch_add",
-           "watch_remove", "watches", "setting", "remember", "memory", "sharing", "work_status", "dashboard", "help")
+           "watch_remove", "watches", "setting", "remember", "memory", "sharing", "auto_accept", "work_status", "dashboard", "help")
 _LIKELY = re.compile("|".join((  # phrasings about neo itself; bare tool names ("check the github actions") are tasks
     r"\bmy (?:morning |evening )?(?:brief|digest|cos|chief of staff|settings|style|repos?|channels?|engine|model|"
     r"watch(?:es)?|memory|name|sign-?ins?|logins?|accounts?|policy|time ?zone)\b",
@@ -31,6 +31,7 @@ _LIKELY = re.compile("|".join((  # phrasings about neo itself; bare tool names (
     r"\bcall me\b", r"\b(?:call|name|rename) (?:my|the) (?:cos|chief of staff|assistant|bot|neo)\b", r"^\s*remember\b", r"\bwhat (?:do you|can you) (?:remember|do)\b", r"\bwhat are you watching\b",
     r"^\s*(?:help|set me up|onboard me|what can you do)\s*\??\s*$",
     r"\b(?:other|another|their|people'?s) (?:cos|chief of staff|neo)\b", r"\bshare (?:with|about)\b",
+    r"\bauto[- ]?(?:accept|approve)\b", r"\b(?:accept|approve|go ahead)\b.{0,80}\bwithout (?:asking|checking with) me\b",
     r"\b(?:open|show|link to|where is|give me) (?:my |the )?(?:neo )?dashboard\b",
     r"\b(?:status|progress|how'?s|is it done|done yet)\b.{0,60}\b(?:\w+'s neo|their neo|anil|fix|task|request)\b")), re.I)
 
@@ -42,6 +43,7 @@ SCHEMA = {
         "time": {"type": "string", "description": "HH:MM 24-hour, or off"},
         "field": {"type": "string", "enum": ["name", "style", "repos", "channels", "engine", "model", "cos_name", ""]},
         "value": {"type": "string"},
+        "on": {"type": "boolean", "description": "auto_accept: true to turn it on, false to turn it off"},
         "name": {"type": "string", "description": "a watch's short name"},
         "every": {"type": "integer", "description": "minutes between watch checks"},
         "what": {"type": "string", "description": "what the watch checks, or the rule to remember"},
@@ -67,6 +69,8 @@ Intents:
 - memory: show what neo remembers for them
 - sharing: what their CoS may answer when other people's CoS ask it (value: the whole new policy in their words,
   merged with what they said before if they are only adding to it)
+- auto_accept: whether their neo does what other people's neos ask without asking them first (on: true, or false to
+  be asked again). Only for requests from other people's neos in general, never for one task, pull request or command
 - work_status: how the work they asked another person's neo / chief of staff to do is going
 - dashboard: open / a link to their own neo dashboard (the web page with their tasks)
 - help: what neo can do, or to be set up / onboarded
@@ -122,6 +126,8 @@ def check(found) -> Optional[dict]:
     if intent == "setting" and not found.get("field"):
         return None
     if intent == "remember" and not str(found.get("what") or "").strip():
+        return None
+    if intent == "auto_accept" and not isinstance(found.get("on"), bool):
         return None
     if intent == "sharing" and not str(found.get("value") or "").strip():
         return None

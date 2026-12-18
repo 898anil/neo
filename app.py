@@ -1681,6 +1681,21 @@ async def handle_intent(client, channel: str, thread_ts: str, user: Optional[str
                                                                                 "text": {"type": "plain_text", "text": "Undo"}}]}])
         asyncio.create_task(publish_home(client, user))
         return
+    if found["intent"] == "auto_accept":
+        before = broker.auto_accepts(user)
+        turned_on = await asyncio.to_thread(broker.set_auto_accept, user, found["on"])
+        token = secrets.token_hex(8)
+        UNDO.update(lambda d: d.update({token: {"op": "auto_accept", "prev": before, "user": user, "at": time.time()}}))
+        said = (":handshake: Your neo now goes ahead with what other people's neos ask, *with your access*, without asking you first. "
+                "It can still decline, and a reply that looks like it holds a credential still waits for you. "
+                "To be asked again, say \"turn off auto-accept\"." if turned_on else
+                ":raising_hand: Your neo asks you first again when a request from another person's neo needs your say.")
+        await client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=said, blocks=[
+            {"type": "section", "text": {"type": "mrkdwn", "text": said}},
+            {"type": "actions", "elements": [{"type": "button", "action_id": "neo_undo", "value": token,
+                                              "text": {"type": "plain_text", "text": "Undo"}}]}])
+        asyncio.create_task(publish_home(client, user))
+        return
     if found["intent"] == "dashboard":
         url = dashlink.link(user)
         if url:
@@ -1744,6 +1759,8 @@ async def on_undo(ack, body, client) -> None:
         await asyncio.to_thread(watches.restore, entry["watch"])
     elif entry["op"] == "policy":
         await asyncio.to_thread(broker.set_policy, user, entry["prev"])
+    elif entry["op"] == "auto_accept":
+        await asyncio.to_thread(broker.set_auto_accept, user, entry["prev"])
     await client.chat_update(channel=channel, ts=ts, text=":leftwards_arrow_with_hook: Undone.", blocks=[])
     await publish_home(client, user)
 
@@ -1802,7 +1819,8 @@ async def publish_home(client, user: Optional[str], check_logins: bool = False) 
                              await asyncio.to_thread(learn.pending) if _owner_user(user) else None,
                              broker.policy(user), _exchanges(user), cos_name(user, info),
                              {"asked": broker.tasks_for(user), "doing": broker.tasks_for(user, asked=False)},
-                             {tool: ("own" if tool in tokens.connected(user) else "connector" if tool == "sentry" and states.get("sentry") == "connected" else "lent" if not _owner_user(user) and tool in tokens.connected(people.owner_id()) else "none") for tool in tokens.TOOLS}, states.get("slack", "unknown"))
+                             {tool: ("own" if tool in tokens.connected(user) else "connector" if tool == "sentry" and states.get("sentry") == "connected" else "lent" if not _owner_user(user) and tool in tokens.connected(people.owner_id()) else "none") for tool in tokens.TOOLS}, states.get("slack", "unknown"),
+                             auto_accept=broker.auto_accepts(user))
         await client.views_publish(user_id=user, view=view)
     except Exception:  # noqa: BLE001 - the Home tab must never break anything else
         log.exception("could not publish the Home tab for %s", user)

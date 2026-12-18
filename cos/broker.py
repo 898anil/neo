@@ -90,6 +90,11 @@ _SECRET_RE = re.compile(r"(sk-ant-[\w-]{10,}|sk-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za
                         r"\b[A-Za-z0-9+/]{40,}={0,2}(?![A-Za-z0-9+/=]))")  # long base64 (Kubernetes secrets)
 
 
+# A link to a Slack post or file, up to the file's name: its ids look like a long blob. Only people in the workspace can open it.
+_SLACK_LINK = re.compile(r"(?<![\w/.-])https://[a-z0-9-]+\.slack\.com/(?:files/[UW][A-Z0-9]{6,14}/F[A-Z0-9]{6,14}(?![A-Za-z0-9])"
+                         r"|archives/[CDG][A-Z0-9]{6,14}/p[0-9]{16}(?![0-9A-Za-z]))")
+
+
 # ------------------------------------------------------------------ run tokens
 
 
@@ -127,6 +132,23 @@ def set_policy(user: str, text: str) -> str:
     STATE.update(lambda d: d.setdefault("policies", {}).update({user: text}) if text
                  else d.setdefault("policies", {}).pop(user, None))
     return policy(user)
+
+
+def set_auto_accept(target: str, on: bool) -> bool:
+    """Whether target's neo goes ahead where it would have asked target first (auto_accepts())."""
+    from . import people
+
+    if on and not people.valid_user(target):
+        raise ValueError("not a Slack user id")
+    STATE.update(lambda d: d.setdefault("auto_accept", {}).update({target: True}) if on
+                 else d.setdefault("auto_accept", {}).pop(target, None))
+    return auto_accepts(target)
+
+
+def auto_accepts(target: str) -> bool:
+    """Is every request target would be asked about approved in advance? What their neo declines stays declined,
+    the asker's role still limits the work, and a reply that looks like it holds a credential still waits (screen())."""
+    return bool((STATE.read().get("auto_accept") or {}).get(target))
 
 
 def directory() -> list[dict]:
@@ -293,7 +315,8 @@ def guide() -> str:
         "- Their morning brief and evening digest by DM: \"send my brief at 8\", \"turn off my digest\" (the brief needs "
         "their own Claude). Watches: \"watch CI failures on backie every hour\". Memory: \"remember that ...\" "
         f"(notes for a repo reach everyone only after {owner_name()} approves them). What their neo shares with other "
-        "people's neos: \"my neo can answer about deploys, never about costs\". Renaming: \"call my neo Friday\".",
+        "people's neos: \"my neo can answer about deploys, never about costs\". To let their neo do what other neos ask without "
+        "asking them first: \"auto-accept requests from other neos\" (\"turn off auto-accept\" undoes it). Renaming: \"call my neo Friday\".",
         "- neo's Home tab in Slack (click neo, then Home) shows their sign-ins, tools, brief and digest times, today's "
         "tasks, watches, and work between neos. Its \"Open my dashboard\" button (or saying \"open my dashboard\") gives "
         "a sign-in link to their own web dashboard: every task with each step, and they can start tasks there too.",
@@ -419,6 +442,8 @@ def _exchange(request_id: str, meta: dict, asker: str, target: str, question: st
     flagged = screen(text)
     if decision == "answer" and flagged:
         decision, result["reason"] = "ask_owner", f"the reply may contain {flagged}"
+    elif decision not in ("answer", "deny") and not flagged and auto_accepts(target):
+        decision = "answer" if text else "deny"  # nothing written: say so now, there is nothing to approve
     entry = {"id": request_id, "asker": asker, "target": target, "question": question, "decision": decision,
              "reason": result.get("reason", ""), "run": result.get("run")}
     who, q = label(asker), _safe(_short(question))
@@ -463,7 +488,7 @@ def resolve(request_id: str, by: str, send: bool) -> Optional[dict]:
 
 def screen(text: str) -> Optional[str]:
     """What in a reply must not leave without the owner looking: credentials and the like (by pattern)."""
-    return "something that looks like a credential" if _SECRET_RE.search(text or "") else None
+    return "something that looks like a credential" if _SECRET_RE.search(_SLACK_LINK.sub("(slack link) ", text or "")) else None
 
 
 def _safe(text: str) -> str:
@@ -599,6 +624,8 @@ def delegate(run_id: str, request: str, tried: str, to: Optional[str] = None) ->
         decided = decide(task_id, asker, target, request, tried)
     finally:
         _release(task_id)
+    if decided.get("decision") == "ask_owner" and auto_accepts(target):
+        decided = {**decided, "decision": "accept"}
     row = {"id": task_id, "asker": asker, "target": target, "request": request, "tried": tried, "plan": decided.get("plan", ""),
            "reason": decided.get("reason", ""), "asker_run": run_id, "since": time.time(),
            "created": datetime.now().isoformat(timespec="seconds")}
