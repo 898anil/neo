@@ -328,6 +328,9 @@ access. It asks their neo with `neo-ask`, through a broker (`cos/broker.py`) tha
   policy written in plain words. It can answer, refuse, or ask its owner. It can't ask anyone else.
 - Tell your neo "auto-accept requests from other neos" and it goes ahead where it would have asked you
   ("turn off auto-accept" undoes it). It's off by default. Replies that may hold a credential still wait.
+- The owner can change anyone's neo by telling their own: "turn on auto-accept for Kim", "everyone's digest at
+  19:00", "Kim's neo should always answer in bullets", "make Kim read-only", "show Kim's neo settings"
+  (`cos/control.py`). Only the owner can, the person is told, and sign-ins and memory stay each person's own.
 - Replies are checked for secrets before they're sent. The owner is told about every exchange.
 - `neo-ask --work` asks the other neo to *do* something. It accepts, declines or asks its owner,
   then works in its own account and reports back when it's done.

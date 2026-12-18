@@ -322,7 +322,9 @@ def guide() -> str:
         "a sign-in link to their own web dashboard: every task with each step, and they can start tasks there too.",
         f"- People who have a neo now: {', '.join(_who(r) for r in directory()) or 'none'}. "
         "Someone who hasn't messaged neo yet has no neo to ask.",
-        f"- Only {owner_name()} sets roles (full, prs-only, read-only, blocked) and team rules.",
+        f"- Only {owner_name()} sets roles (full, prs-only, read-only, blocked) and team rules, and only {owner_name()} can change "
+        "someone else's neo, by writing it to neo in a new Slack message: \"turn on auto-accept for Kim\", \"everyone's digest at "
+        "19:00\", \"Kim's neo should always answer in bullets\", \"show Kim's neo settings\". An agent can't do it for them.",
     ])
 
 

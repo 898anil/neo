@@ -47,7 +47,7 @@ import sessions  # noqa: E402
 from commands import Progress, clip, code_block  # noqa: E402
 from cos import brief as morning, fleet, pause, settings, watches  # noqa: E402
 from cos.alerts import AlertGate  # noqa: E402
-from cos import accounts, autonomy, broker, code_mirror, dashlink, fallback, home_tab, intent, learn, logins, notify_judge, onboarding, owner_forward, people, robot_avatar, tokens, voice  # noqa: E402
+from cos import accounts, autonomy, broker, code_mirror, control, dashlink, fallback, home_tab, intent, learn, logins, notify_judge, onboarding, owner_forward, people, robot_avatar, tokens, voice  # noqa: E402
 from cos.config import OWNER_MESSAGE_MARK, THREAD_CONTEXT_HEAD, agent_brief, default_engine, exit_with_parent, owner_name, workdir  # noqa: E402
 from cos.herdr import Herdr, HerdrError  # noqa: E402
 from cos.interactive import InteractiveRun  # noqa: E402
@@ -219,6 +219,13 @@ _LIVE_LOCK = asyncio.Lock()
 def _clean_prompt(text: str) -> str:
     """Strip the @bot mention (and an assistant's "Sent using" footer), leaving the instruction."""
     return _mention_re.sub("", _footer_re.sub("", text)).strip()
+
+
+def _naming_people(text: str) -> str:
+    """The instruction with the people it mentions kept (only neo's own mention goes): _clean_prompt() drops them all,
+    and "turn on auto-accept for @Kim" must never read as the writer's own."""
+    text = _footer_re.sub("", text)
+    return re.sub(rf"<@{BOT_USER_ID}(?:\|[^>]*)?>", "", text).strip() if BOT_USER_ID else text.strip()
 
 
 def _collect_text(node, out: list[str]) -> None:
@@ -1635,6 +1642,8 @@ def _commands_for(user: str, found: dict) -> tuple[Optional[commands.Request], O
     kind = found["intent"]
     if kind in ("connect", "disconnect"):
         return commands.Request("login" if kind == "connect" else "logout", engine=found["tool"]), None, ""
+    if kind == "settings":
+        return commands.Request("settings"), None, ""
     if kind == "connections":
         return commands.Request("logins"), None, ""
     if kind in ("brief_time", "digest_time", "setting"):
@@ -1665,10 +1674,73 @@ def _commands_for(user: str, found: dict) -> tuple[Optional[commands.Request], O
     return None, None, ""
 
 
+async def change_others(client, channel: str, thread_ts: str, user: str, found: dict, targets: list[str], unknown: list[str]) -> None:
+    """The owner changes (or looks at) the settings of other people's neos; nobody else can."""
+    async def say(text: str, **kw) -> None:
+        await client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=clip(text), **kw)
+
+    if not people.valid_user(user) or user != people.owner_id():
+        await say(f":lock: Only {owner_name()} can change or see the settings of someone else's neo. Nothing was changed.")
+        return
+    if unknown:
+        names = ", ".join(sorted(control.display(u) for u in accounts.everyone() if u != user))
+        await say(f":grey_question: I don't know whose neo you mean by {people.slack_safe(', '.join(unknown))}, so I changed nothing. "
+                  f"People with a neo: {names or 'nobody yet'}.")
+        return
+    if found["intent"] in control.THEIRS:
+        await say(":lock: Sign-ins, memory, watches and dashboards are each person's own, so I can't open or connect them for someone else. "
+                  "I can change their neo's settings, role, rules, sharing policy, auto-accept and watches.")
+        return
+    if found["intent"] == "settings":  # in a DM: a policy can say private things
+        await client.chat_postMessage(channel=user, text=clip("\n\n".join([await asyncio.to_thread(control.describe, u) for u in targets])))
+        if not channel.startswith("D"):
+            await say(":envelope_with_arrow: Sent you their settings by DM.")
+        return
+    lines, undo, changed = [], [], []
+    for target in targets:
+        try:
+            now, back = await asyncio.to_thread(control.apply, user, target, found, f"slack:{channel}/{thread_ts}")
+        except (ValueError, PermissionError) as exc:
+            lines.append(f":x: *{control.display(target)}*: {exc}")
+            continue
+        lines.append(f":white_check_mark: *{control.display(target)}'s neo*: {now}")
+        changed.append((target, now))
+        if back:
+            undo.append(back)
+    text = clip("\n".join(lines) or "Nobody else has a neo yet.", 2900)
+    blocks = [{"type": "section", "text": {"type": "mrkdwn", "text": text}}]
+    if undo:
+        token = secrets.token_hex(8)
+        UNDO.update(lambda d: d.update({token: {"op": "control", "items": undo, "user": user, "at": time.time()}}))
+        blocks.append({"type": "actions", "elements": [{"type": "button", "action_id": "neo_undo", "value": token,
+                                                        "text": {"type": "plain_text", "text": "Undo"}}]})
+    await say(text, blocks=blocks)
+    if found.get("field") != "role":  # a role is told when it stops something, as with `set role`
+        await _tell_changed(client, user, changed)
+    for target, _ in changed:
+        if target != user:
+            asyncio.create_task(publish_home(client, target))
+
+
+async def _tell_changed(client, owner: str, changed: list[tuple[str, str]]) -> None:
+    for target, now in changed:
+        if target == owner:
+            continue
+        try:
+            await client.chat_postMessage(channel=target, text=clip(f":gear: <@{owner}> changed a setting of your neo. {now[:1].upper() + now[1:]}."))
+        except Exception:  # the change stands; the owner sees it in the thread
+            log.exception("could not tell %s about a change to their neo", target)
+
+
 async def handle_intent(client, channel: str, thread_ts: str, user: Optional[str], found: dict) -> None:
     """Do what a plain-text request about neo asked, then offer Undo where a change can be put back."""
     if not people.valid_user(user):
         return
+    if found.get("who") and found["intent"] in control.CHANGES + control.THEIRS:
+        targets, unknown = await asyncio.to_thread(control.resolve, found["who"])
+        if unknown or targets != [user]:
+            await change_others(client, channel, thread_ts, user, found, targets, unknown)
+            return
     if found["intent"] == "sharing":
         before = (broker.STATE.read().get("policies") or {}).get(user, "")
         now = await asyncio.to_thread(broker.set_policy, user, found["value"])
@@ -1751,7 +1823,13 @@ async def on_undo(ack, body, client) -> None:
     if not entry:
         await client.chat_update(channel=channel, ts=ts, text="Nothing to undo.", blocks=[])
         return
-    if entry["op"] == "set":
+    if entry["op"] == "control":
+        for item in entry["items"]:
+            await asyncio.to_thread(control.undo, user, item)
+            if item["for"] != user:
+                asyncio.create_task(publish_home(client, item["for"]))
+        await _tell_changed(client, user, [(item["for"], "the last change was undone") for item in entry["items"]])
+    elif entry["op"] == "set":
         await asyncio.to_thread(people.save, user, user, **{entry["field"]: entry["prev"]})
     elif entry["op"] == "watch_delete":
         await asyncio.to_thread(watches.delete, entry["id"])
@@ -2585,14 +2663,18 @@ async def handle_mention(event: dict, client) -> None:
             return
         raw = f"{raw}\n{heard}".strip()
     req = commands.parse(raw)
+    about = _naming_people(event.get("text", "")) + (f"\n{heard}" if spoken else "")
+    named = commands.parse(about)
+    if named.command == "set" and named.field == "role":
+        req = named
     entry = await sessions.get_thread(thread_ts)
     log.info("mention: user=%s channel=%s thread=%s command=%s engine=%s live=%s",
              user, channel, thread_ts, req.command, req.engine, req.live)
 
     req = await route_apply(req, thread_ts)
-    if req.command == "run" and not direct_forward and not entry and intent.likely(raw):  # "send my brief at 8": about neo, not a task
+    if req.command == "run" and not direct_forward and not entry and intent.likely(about):  # "send my brief at 8": about neo, not a task
         await _react(client, channel, event["ts"], "eyes")  # seen, while the short check runs
-        found = await asyncio.to_thread(intent.classify, raw)
+        found = await asyncio.to_thread(intent.classify, about)
         if found:
             try:
                 await handle_intent(client, channel, thread_ts, user, found)
