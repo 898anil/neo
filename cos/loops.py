@@ -3,7 +3,7 @@
   detected -> rca -> rca_doc -> fix_pr -> merged -> deployed -> verified
 
 Loops open from alerts (auto RCA), serious watch findings and the owner's own open PRs. A read-only
-Claude check (kind "loops", every 30 min) looks up each open loop's evidence (gh, the deploy
+Claude check (kind "loops", every 30 min, CHECK_BATCH loops at a time, longest unchecked first) looks up each open loop's evidence (gh, the deploy
 workflows (NEO_DEPLOY_REPO), Sentry, the alert's Slack thread, Drive) and proposes updates.
 apply_update() refuses an update without evidence, a backwards move that is not a regression,
 and "verified" unless the fix was deployed and quiet for VERIFY_QUIET_HOURS. Stalls are decided
@@ -35,6 +35,7 @@ KEEP_VERIFIED_DAYS = 7  # verified loops are still checked for regressions this 
 STALL_HOURS = {"detected": (4, "No RCA after {h}h"), "rca": (24, "RCA done, no doc or fix after {h}h"),
                "rca_doc": (24, "RCA doc, no fix PR after {h}h"), "fix_pr": (48, "Fix PR open {h}h, not merged"),
                "merged": (24, "Merged {h}h ago, not deployed")}
+CHECK_BATCH, CHECK_CHARS = 60, 60_000  # loops in one check, and their JSON: all of them outgrew runner.MAX_PROMPT
 on_checked: Optional[Callable[[dict, list[dict]], None]] = None  # (run meta, finish_check output)
 _check_lock = threading.Lock()
 
@@ -160,14 +161,14 @@ def note_refire(key: str, title: str, source: str = "", now: Optional[float] = N
     return done
 
 
-def mark_checked(loop_ids: list[str], now: Optional[float] = None) -> None:
+def mark_checked(loop_ids: list[str], now: Optional[float] = None, field: str = "checked_at") -> None:
     """Stamp the loops a follow-up check covered, so the dashboard can say when each was last looked at."""
     now = time.time() if now is None else now
 
     def write(data: dict) -> None:
         for lid in loop_ids:
             if lid in data:
-                data[lid]["checked_at"] = now
+                data[lid][field] = now
     STORE.update(write)
 
 
@@ -178,9 +179,34 @@ def rca_from_run(meta: dict, now: Optional[float] = None) -> tuple[bool, str]:
     if meta.get("status") != "done" or not channel or not thread:
         return False, "not a finished Slack-thread run"
     where = meta.get("slack_url") or f"thread {channel}/{thread}"
-    return apply_update(_id(f"slack:{channel}:{thread}"),
-                        {"stage": "rca", "note": "neo replied with an RCA in the thread",
-                         "evidence": f"neo run {meta.get('id')} finished in the alert thread ({where})"}, now)
+    loop_id = _id(f"slack:{channel}:{thread}")
+    result = apply_update(loop_id, {"stage": "rca", "note": "neo replied with an RCA in the thread",
+                                    "evidence": f"neo run {meta.get('id')} finished in the alert thread ({where})"}, now)
+    conclusion = meta.get("conclusion") or {}
+    if conclusion.get("state") in NO_ACTION_STATES:
+        close_untouched(loop_id, f"RCA: nobody needs to act ({conclusion.get('line') or conclusion['state']})"[:300],
+                        f"neo run {meta.get('id')} ended with Status: {conclusion['state']}", now)
+    return result
+
+
+NO_ACTION_STATES = ("done", "answered")  # an RCA's closing Status line that asks nothing of anyone
+
+
+def close_untouched(loop_id: str, note: str, evidence: str, now: Optional[float] = None) -> bool:
+    """Close an open alert loop that is still at its RCA (no doc, fix or regression): it would otherwise sit
+    in Decide as "RCA done, no fix" though nobody has to do anything. A new firing opens a new loop."""
+    now = time.time() if now is None else now
+
+    def write(data: dict) -> bool:
+        loop = data.get(loop_id)
+        if not loop or loop["status"] != "open" or loop.get("regressed") or loop["stage"] not in ("detected", "rca"):
+            return False
+        loop["status"] = "closed"
+        loop["history"].append({"at": now, "stage": loop["stage"], "note": note, "evidence": evidence[:500]})
+        loop["history"] = loop["history"][-50:]
+        loop["updated_at"] = now
+        return True
+    return STORE.update(write)
 
 
 def stalled(loop: dict, now: float) -> Optional[str]:
@@ -262,9 +288,10 @@ def deploy_hint() -> str:
             f"  (`gh run list -R {full} ...`) and which commit or image prod runs.")
 
 def _open_for_check(now: float, who: Optional[str] = None) -> list[dict]:
-    """The loops one check looks at: one owner's (who: a person's Slack id; None the owner's)."""
+    """The loops that need checking: one owner's (who: a person's Slack id; None the owner's). Never checked come
+    first, newest of them first, then the ones looked at longest ago."""
     rows = []
-    for l in STORE.read().values():
+    for l in sorted(STORE.read().values(), key=lambda l: (max(l.get("checked_at") or 0, l.get("tried_at") or 0), -(l.get("created_at") or 0))):
         if (l.get("owner") or None) != who:
             continue
         recent_verified = l["stage"] == "verified" and now - l["stage_at"] < KEEP_VERIFIED_DAYS * 86400
@@ -274,6 +301,21 @@ def _open_for_check(now: float, who: Optional[str] = None) -> list[dict]:
             continue  # still in the owner's open PR list: nothing to follow up yet
         rows.append({k: l[k] for k in ("id", "kind", "title", "stage", "links")})
     return rows
+
+
+def _batch(rows: list[dict]) -> list[dict]:
+    """The first of rows that fit one check; the rest get their turn in the next ones."""
+    out, used = [], 0
+    for row in rows[:CHECK_BATCH]:
+        used += len(_as_json([row]))
+        if out and used > CHECK_CHARS:
+            break
+        out.append(row)
+    return out
+
+
+def _as_json(rows: list[dict]) -> str:
+    return "[" + ",\n".join(json.dumps(r, separators=(",", ":")) for r in rows) + "]"
 
 
 def check_running(who: Optional[str] = None) -> bool:
@@ -291,14 +333,15 @@ def start_check(who: Optional[str] = None) -> Optional[dict]:
     with _check_lock:
         if check_running(who):
             return None
-        rows = _open_for_check(time.time(), who)
+        waiting = _open_for_check(time.time(), who)
+        rows = _batch(waiting)
         if not rows:
             return None
         if not claude_available()[0]:
             return None
         every_turn, _ = watches.cli_args()
         fields, cwd = owner_fields(), workdir()
-        extra = {"kind": "loops", "title": f"Follow-up: {len(rows)} open loops", "loop_ids": [r["id"] for r in rows],
+        extra = {"kind": "loops", "title": f"Follow-up: {len(rows)} of {len(waiting)} open loops", "loop_ids": [r["id"] for r in rows],
                  "first_turn_args": ["--json-schema", json.dumps(UPDATE_SCHEMA)]}
         if who is None:
             from .mentions import SLACK_READ  # the alert threads live in Slack: read-only access to them
@@ -318,9 +361,10 @@ def start_check(who: Optional[str] = None) -> Optional[dict]:
             # the model only is lent; gh and the rest are their own logins in their own account
             extra.update(account=account, slack_user=who, role=people.role(who), lend="claude")
         extra["cli_args"] = every_turn
-        prompt = CHECK_PROMPT.format(stages=" -> ".join(STAGES), quiet=VERIFY_QUIET_HOURS, loops=json.dumps(rows, indent=1),
+        prompt = CHECK_PROMPT.format(stages=" -> ".join(STAGES), quiet=VERIFY_QUIET_HOURS, loops=_as_json(rows),
                                      deploy=deploy_hint(), **fields)
         run = Run.create("claude", prompt, cwd, "readonly", source="schedule", extra=extra)
+        mark_checked([r["id"] for r in rows], field="tried_at")  # a check that fails must not hold up the others
 
     def work():
         try:

@@ -253,7 +253,10 @@ def remove(path: Path, texts: list[str]) -> int:
 def repo_of(cwd: Optional[str]) -> Optional[str]:
     """The repository a folder belongs to, by its main checkout's name (so a worktree counts as its
     repo). None outside a git repository."""
-    if not cwd or not Path(cwd).expanduser().is_dir():
+    try:
+        if not cwd or not Path(cwd).expanduser().is_dir():
+            return None
+    except (OSError, RuntimeError):  # a folder in a person's closed home: no repo notes, but the rules still apply
         return None
     try:
         out = subprocess.run(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=str(Path(cwd).expanduser()),

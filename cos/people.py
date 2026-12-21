@@ -73,7 +73,7 @@ def locked_down_args() -> list[str]:
     """Claude args for a run that must stay read-only whatever the owner's settings allow."""
     from .watches import READ_ONLY_TOOLS
 
-    return ["--setting-sources", "", "--allowedTools", ",".join(READ_ONLY_TOOLS),
+    return ["--setting-sources", "", "--allowedTools", ",".join([*READ_ONLY_TOOLS, "Bash(neo-ask:*)"]),  # questions only: broker.may_hand_on
             "--disallowedTools", ",".join(READ_ONLY_DENIED + PRS_ONLY_DENIED)]
 
 ROLE_RULES = {

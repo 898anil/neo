@@ -14,8 +14,9 @@ _locks: dict[str, threading.RLock] = {}
 
 
 class JsonStore:
-    def __init__(self, name: str) -> None:
-        self.name = name
+    def __init__(self, name: str, private: bool = False) -> None:
+        """private: only neo's own account may read the file (it holds tokens)."""
+        self.name, self.private = name, private
         self.lock = _locks.setdefault(name, threading.RLock())
 
     def path(self):
@@ -32,6 +33,9 @@ class JsonStore:
     def write(self, data: dict) -> None:
         with self.lock:
             tmp = self.path().with_suffix(f".{os.getpid()}.tmp")
+            if self.private:
+                tmp.unlink(missing_ok=True)
+                tmp.touch(mode=0o600)
             tmp.write_text(json.dumps(data))
             tmp.replace(self.path())
 

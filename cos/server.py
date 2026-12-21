@@ -44,9 +44,11 @@ import re
 import subprocess
 import threading
 import time
+import zlib
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
 from . import ask, brief, cards, digest, fleet, home, loops, memory, mentions, pause, settings, watches, work
@@ -104,11 +106,16 @@ def account_uid(account):
         return None
 
 STATIC = Path(__file__).resolve().parent / "static"
+V2_TYPES = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
+            ".css": "text/css; charset=utf-8", ".woff2": "font/woff2", ".woff": "font/woff",
+            ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json"}
 MAX_BODY = 200_000
+MAX_ASK_BODY = 2_000_000  # any question neo-ask can be given (JSON may take 6 bytes a character): broker.ask says if it's too long
 MAX_UPLOAD = 100 * 1024 * 1024  # neo-slack upload: raw file bytes, its own limit (cos/slackread.py)
 UPLOADS = threading.BoundedSemaphore(2)  # each upload holds its file in memory: a few at a time, not a flood
 POLL_SECONDS = 0.25
 HEARTBEAT_SECONDS = 15
+STREAM_BATCH = 64  # events per network write while catching up (each flush costs ~10 ms over Tailscale)
 
 # Runs started by this server, so cancel can reach the live process handle.
 ACTIVE: dict[str, Run] = {}
@@ -132,6 +139,7 @@ SLACK_PREAMBLE = re.compile(r"^Here is the Slack thread[\s\S]*?directed at you:\
 RUN_HEAVY_KEYS = ("cli_args", "first_turn_args", "loop_ids", "system_prompt", "watch_summary")
 PROMPT_CHARS = 300
 GZIP_MIN_BYTES = 1024
+RUNS_PAGE, RUNS_PAGE_MAX = 50, 200  # GET /api/runs: History's "Show older"
 
 
 def person_run(meta: dict) -> dict:
@@ -172,6 +180,30 @@ def continue_refusal(user: str, meta: dict) -> str:
     if not account or meta.get("account") != account:
         return "This task ran before you had your own workspace; start a new one instead."
     return ""
+
+
+def place_task(body: dict) -> tuple[str, Optional[str], Optional[str], Optional[str]]:
+    """Where a task from the owner's new-task sheet runs: (folder, account, branch, system prompt). The sheet
+    offers the folders of recent tasks, and those are mostly in the owner's own account, which the service
+    account can't open: such a task runs as that account. Any other folder is on neo's own disk (account None).
+    Raises ValueError with what to tell the owner."""
+    from . import accounts
+
+    cwd = os.path.normpath(os.path.expanduser(str(body.get("cwd", "")).strip() or workdir()))
+    wants_branch = bool(body.get("branch") and str(body.get("prompt", "")).strip())
+    if accounts.enabled():
+        mine = accounts.owner_account()
+        inside = lambda account: cwd == accounts.home(account) or cwd.startswith(accounts.home(account) + "/")  # noqa: E731
+        if inside(mine):
+            own_branch = ("Before changing any file, make a fresh branch off the latest default branch in its own git "
+                          "worktree, and work only there.") if wants_branch else ""
+            return cwd, mine, None, "\n\n".join(filter(None, (agent_brief(cwd), accounts.brief(mine), own_branch)))
+        if any(inside(account) for account in accounts.everyone().values()):
+            raise ValueError(f"{cwd} is in someone else's account; pick a folder of yours")
+    branch = None
+    if wants_branch:
+        cwd, branch = work.new_worktree(cwd, str(body.get("prompt", "")))
+    return cwd, None, branch, agent_brief(cwd)
 
 
 def watch_checks_this_hour(user: str) -> int:
@@ -250,6 +282,74 @@ EVENT_BODY_CHARS = 2000
 
 
 CUT_KINDS = {"tool_call", "tool_result", "thinking"}  # never the agent's answers or your prompts
+
+
+GLANCE_MOVED_KEYS = ("key", "kind", "href", "at", "source")
+
+
+def glance_home(payload: dict) -> dict:
+    """Dashboard v2's glance only counts what moved and never shows monitoring: send those lean
+    (the full moved list with every alert's history is most of /api/home's 600 KB)."""
+    moved = [{**{k: r.get(k) for k in GLANCE_MOVED_KEYS},
+              "loop": {k: (r.get("loop") or {}).get(k) for k in ("stage", "status")} if r.get("loop") else None}
+             for r in payload.get("moved") or []]
+    for r in moved:
+        if r["loop"] is None:
+            del r["loop"]
+    return {**payload, "moved": moved, "monitoring": []}
+
+
+QUIET_KINDS = {"debug", "session", "thinking", "result", "usage"}  # dashboard v2 does not draw these
+
+
+def _shown(line: str) -> bool:
+    try:
+        ev = json.loads(line)
+    except ValueError:
+        return False
+    return isinstance(ev, dict) and ev.get("kind") not in QUIET_KINDS
+
+
+def tail_start(path: Path, n: int) -> int:
+    """The line a long run's page opens on: the last n events v2 draws, with everything after them."""
+    with path.open() as fh:
+        lines = fh.readlines()
+    complete = len(lines) if not lines or lines[-1].endswith("\n") else len(lines) - 1
+    seen = 0
+    for i in range(complete - 1, -1, -1):
+        if seen >= n:
+            return i + 1
+        if _shown(lines[i]):
+            seen += 1
+    return 0
+
+
+def older_events(path: Path, before: int, n: int, lean: bool = True, hide=None) -> dict:
+    """The page of n drawn events that ends just before line `before`, with the line it starts on."""
+    with path.open() as fh:
+        lines = fh.readlines()[:max(0, before)]
+    out: list[dict] = []
+    start = len(lines)
+    for i in range(len(lines) - 1, -1, -1):
+        if len(out) >= n:
+            break
+        line, start = lines[i], i
+        if (hide and hide(line)) or not _shown(line):
+            continue
+        out.append(json.loads(lean_line(line.strip()) if lean else line))
+    return {"from": start, "events": out[::-1]}
+
+
+def lean_line(line: str) -> str:
+    """One stream line for dashboard v2: debug steps keep their place but carry nothing, and the rest
+    is cut the way the agent view cuts it (board_event)."""
+    try:
+        ev = json.loads(line)
+    except ValueError:
+        return HIDDEN_EVENT
+    if not isinstance(ev, dict) or ev.get("kind") == "debug":
+        return HIDDEN_EVENT
+    return json.dumps(board_event(ev), separators=(",", ":"))
 
 
 def board_event(ev: dict) -> dict:
@@ -571,9 +671,9 @@ class Handler(BaseHTTPRequestHandler):
     def _error(self, status, message):
         self._json({"error": message}, status)
 
-    def _read_json(self) -> dict | None:
+    def _read_json(self, limit: int = MAX_BODY) -> dict | None:
         length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0 or length > MAX_BODY:
+        if length <= 0 or length > limit:
             return None
         try:
             data = json.loads(self.rfile.read(length))
@@ -648,7 +748,12 @@ class Handler(BaseHTTPRequestHandler):
             q = (parse_qs(urlparse(self.path).query).get("q") or [""])[0][:200]
             if q.strip():
                 return self._json(memory.search(q))
-            return self._json({"results": memory.recent(), "searched": 0, "total": 0})
+            raw = (parse_qs(urlparse(self.path).query).get("before") or [""])[0]
+            try:
+                before = float(raw) if raw else None
+            except ValueError:
+                return self._error(HTTPStatus.BAD_REQUEST, "before must be a number (the last page's next_before)")
+            return self._json({**memory.recent_page(before=before), "searched": 0, "total": 0})
         if parts == ["api", "session"]:
             raw_path = (parse_qs(urlparse(self.path).query).get("path") or [""])[0]
             path = Path(raw_path)
@@ -693,10 +798,37 @@ class Handler(BaseHTTPRequestHandler):
     # what the viewer owns (fleet.owns). viewer None is the owner; a Slack id is that person, signed in
     # from Slack. Anything not here (live agents, mentions, PRs, memory, usage, sessions) is the owner's.
 
+    def _runs_page(self, viewer: str | None) -> dict | None:
+        """One page of the viewer's history, newest first: ?limit= (1-200) and ?before=<run id> from the last
+        page's next_before. Slim rows (board_run); next_before is None on the last page."""
+        from .people import is_owner
+
+        query = parse_qs(urlparse(self.path).query)
+        try:
+            limit = int((query.get("limit") or [str(RUNS_PAGE)])[0])
+        except ValueError:
+            limit = 0
+        before = (query.get("before") or [""])[0] or None
+        if not 1 <= limit <= RUNS_PAGE_MAX or (before is not None and not valid_run_id(before)):
+            self._error(HTTPStatus.BAD_REQUEST, f"limit is 1-{RUNS_PAGE_MAX}; before is a run id")
+            return None
+        metas = list_runs(limit + 1, before=before, match=lambda m: fleet.owns(viewer, m.get("slack_user")))
+        more = len(metas) > limit
+        rows = []
+        for meta in metas[:limit]:
+            if meta.get("status") == "running" and meta.get("runtime", "headless") == "headless":
+                meta = fresh_meta(Run(meta["id"]))  # only a running run can have died unnoticed
+            row = board_run({**meta, "title": fleet.run_title(meta)})
+            rows.append(row if is_owner(viewer) else person_run(row))
+        return {"runs": rows, "next_before": rows[-1]["id"] if more else None}
+
     def _scoped_get(self, viewer: str | None, parts: list) -> bool:
         from .people import is_owner
 
         owner = is_owner(viewer)
+        if parts and parts[0] == "v2":
+            self._v2_static(parts[1:])
+            return True
         if not parts:
             self._static("index.html", "text/html; charset=utf-8")
         elif parts == ["api", "overview"]:
@@ -714,9 +846,12 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 self._error(HTTPStatus.BAD_REQUEST, "since must be a number")
                 return True
-            self._json(board_home(home.home(since, viewer)))
+            payload = board_home(home.home(since, viewer))
+            view = (parse_qs(urlparse(self.path).query).get("view") or [""])[0]
+            self._json(glance_home(payload) if view == "glance" else payload)
         elif parts == ["api", "watches"]:
-            self._json(watches.listing(viewer))
+            listing = watches.listing(viewer)  # the boards read findings from /api/overview; keep this list slim
+            self._json({**listing, "findings": [board_finding(f) for f in listing.get("findings", [])]})
         elif parts == ["api", "settings"]:
             self._json(self._settings_for(viewer))
         elif len(parts) == 3 and parts[:2] == ["api", "findings"]:
@@ -732,13 +867,25 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 self._json(digest.status(key, fleet.overview(viewer)))
         elif parts == ["api", "runs"]:
-            runs = [fresh_meta(Run(m["id"])) for m in fleet.mine(list_runs(), viewer)]
-            self._json({"runs": runs if owner else [person_run(r) for r in runs]})
-        elif len(parts) in (3, 4) and parts[:2] == ["api", "runs"] and (len(parts) == 3 or parts[3] == "stream"):
+            page = self._runs_page(viewer)
+            if page is not None:
+                self._json(page)
+        elif len(parts) in (3, 4) and parts[:2] == ["api", "runs"] and (len(parts) == 3 or parts[3] in ("stream", "events")):
             run = self._viewers_run(viewer, parts[2])
             if not run:
                 return True
-            if len(parts) == 4:
+            if len(parts) == 4 and parts[3] == "events":  # dashboard v2: earlier events, a page at a time
+                query = parse_qs(urlparse(self.path).query)
+                try:
+                    before = max(0, int((query.get("before") or ["0"])[0]))
+                    n = min(500, max(1, int((query.get("n") or ["150"])[0])))
+                except ValueError:
+                    return self._error(HTTPStatus.BAD_REQUEST, "bad before or n") or True
+                meta = run.meta()
+                hide = None if owner else (lambda line: self._hidden_line(meta, line))
+                path = run.dir / "events.jsonl"
+                self._json(older_events(path, before, n, hide=hide) if path.exists() else {"from": 0, "events": []})
+            elif len(parts) == 4:
                 self._stream(run, person=not owner)
             else:
                 meta = fresh_meta(run)
@@ -857,6 +1004,39 @@ class Handler(BaseHTTPRequestHandler):
                  meta.get("slack_thread"))
         return self._json({"status": "ok", **posted})
 
+    def _a2a_file(self):
+        """neo-ask --file: keep a file for this run's next ask (cos/a2a_files.py). Like _a2a_upload, the run
+        is checked before any bytes are read."""
+        from . import a2a_files, broker
+
+        if not self._a2a_local():
+            return None
+        meta = self._a2a_run(str(self.headers.get("X-Neo-Run") or ""))
+        if meta is None:
+            return None
+        if not broker.may_hand_on(meta):
+            return self._json({"status": "refused", "text": "This run can't send files to anyone."})
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            length = 0
+        if length <= 0:
+            return self._error(HTTPStatus.BAD_REQUEST, "empty file")
+        if length > a2a_files.MAX_BYTES:
+            return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, f"files over {a2a_files.MAX_BYTES // (1024 * 1024)} MB can't be sent")
+        if not UPLOADS.acquire(blocking=False):
+            return self._error(HTTPStatus.SERVICE_UNAVAILABLE, "neo is handling other files right now; try again in a minute")
+        try:
+            data = self.rfile.read(length)
+            if len(data) != length:
+                return self._error(HTTPStatus.BAD_REQUEST, "file cut short")
+            staged = a2a_files.stage(meta["id"], unquote(str(self.headers.get("X-Neo-Filename") or "")), data)
+        except (ValueError, OSError) as exc:
+            return self._json({"status": "refused", "text": str(exc)})
+        finally:
+            UPLOADS.release()
+        return self._json({"status": "ok", **staged})
+
     def _a2a_ask(self):
         """neo-ask: one CoS asks another (cos/broker.py). Its own auth: the asking run's token, from the
         local machine only; who asks is the run's person, never what the request claims."""
@@ -864,7 +1044,7 @@ class Handler(BaseHTTPRequestHandler):
 
         if not self._a2a_local():
             return None
-        body = self._read_json() or {}
+        body = self._read_json(MAX_ASK_BODY) or {}
         run_id = str(body.get("run_id") or "")
         meta = self._a2a_run(run_id)
         if meta is None:
@@ -876,11 +1056,18 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(shared_drive.request(meta, body.get("shared_drive")))
         if body.get("status"):
             return self._json(broker.status(run_id, str(body.get("task") or "") or None))
+        if body.get("inbox"):
+            number = body.get("file")
+            return self._json(broker.read_inbox(run_id, str(body.get("message") or "") or None, number if isinstance(number, int) else None))
+        files = body.get("files") if isinstance(body.get("files"), list) else []
+        if body.get("tell"):
+            return self._json(broker.tell(run_id, str(body.get("question") or ""), str(body.get("to") or "") or None, files,
+                                          str(body.get("task") or "") or None))
         if body.get("work"):
             return self._json(broker.delegate(run_id, str(body.get("question") or ""), str(body.get("tried") or ""),
-                                              str(body.get("to") or "") or None))
+                                              str(body.get("to") or "") or None, files=files))
         return self._json(broker.ask(run_id, str(body.get("question") or ""), str(body.get("tried") or ""),
-                                     str(body.get("to") or "") or None))
+                                     str(body.get("to") or "") or None, files=files))
 
     def _login_page(self):
         """GET of a sign-in link only shows a button; the POST it makes spends the link (so a link preview or
@@ -1087,6 +1274,12 @@ class Handler(BaseHTTPRequestHandler):
             if what == "upload-check":  # neo-slack upload asks first, so a refusal arrives as words, not a reset
                 refusal = upload_refusal(meta)
                 return self._json({"status": "refused", "text": refusal} if refusal else {"status": "ok"})
+            if what == "say":  # also work done for someone else, in the thread that asked for it
+                from . import broker
+                why = broker.say(meta, str(body.get("text") or ""))
+                return self._json({"status": "refused", "text": why} if why else {"status": "ok"})
+            if is_a2a(meta):  # its token is for neo-ask only
+                return self._json({"status": "refused", "text": "A run helping another person's neo can't read Slack."})
             if what == "file":
                 name, data = slackread.file(channel, str(body.get("file") or ""))
                 return self._json({"status": "ok", "name": name, "data": base64.b64encode(data).decode()})
@@ -1104,6 +1297,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if urlparse(self.path).path == "/api/a2a/ask":
             return self._a2a_ask()
+        if urlparse(self.path).path == "/api/a2a/file":
+            return self._a2a_file()
         if urlparse(self.path).path == "/api/a2a/upload":
             return self._a2a_upload()
         if urlparse(self.path).path == "/login":
@@ -1309,19 +1504,17 @@ class Handler(BaseHTTPRequestHandler):
             try:
                 from .interactive import InteractiveRun
 
-                cwd = os.path.expanduser(str(body.get("cwd", "")))
-                branch = None
-                if body.get("branch") and str(body.get("prompt", "")).strip():
-                    cwd, branch = work.new_worktree(cwd, str(body.get("prompt", "")))
+                cwd, account, branch, standing = place_task(body)
                 irun = InteractiveRun.start(
                     engine, str(body.get("prompt", "")), cwd,
-                    label="dash", source="dashboard", system=agent_brief(cwd),
-                    # The owner selected a folder on the service account's disk; the owner's
-                    # separate Linux account cannot necessarily access that folder.
-                    extra={"branch": branch, "account": None},
+                    label="dash", source="dashboard", system=standing,
+                    extra={"branch": branch, "account": account},
                 )
             except (ValueError, HerdrError) as exc:
                 return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:  # say why, rather than drop the request
+                log.exception("a task from the dashboard did not start")
+                return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, f"the task could not start: {str(exc)[:300]}")
             LIVE_RUNS.append(irun)
             meta = irun.run.meta()
             self._mark_finding(body, {"run_id": meta["id"], "session": meta["herdr_session"], "pane_id": meta["herdr_pane"]})
@@ -1330,22 +1523,20 @@ class Handler(BaseHTTPRequestHandler):
             if body is None:
                 return self._error(HTTPStatus.BAD_REQUEST, "JSON body required")
             try:
-                cwd = os.path.expanduser(str(body.get("cwd", "")))
-                branch = None
-                if body.get("branch") and str(body.get("prompt", "")).strip():
-                    cwd, branch = work.new_worktree(cwd, str(body.get("prompt", "")))
+                cwd, account, branch, standing = place_task(body)
                 run = Run.create(
                     engine=str(body.get("engine", "")),
                     prompt=str(body.get("prompt", "")),
                     cwd=cwd,
                     mode=str(body.get("mode", "readonly")),
                     source="dashboard",
-                    # account None: a folder (or worktree) on neo's own disk, picked on the owner's dashboard
-                    extra={"system_prompt": (standing := agent_brief(cwd)), "conclude": bool(standing), "branch": branch,
-                           "account": None},
+                    extra={"system_prompt": standing, "conclude": bool(standing), "branch": branch, "account": account},
                 )
             except ValueError as exc:
                 return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+            except (RuntimeError, OSError, subprocess.SubprocessError) as exc:  # say why, rather than drop the request
+                log.exception("a task from the dashboard did not start")
+                return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, f"the task could not start: {str(exc)[:300]}")
             start_turn(run, None)
             self._mark_finding(body, {"run_id": run.id})
             return self._json(run.meta(), HTTPStatus.CREATED)
@@ -1410,14 +1601,38 @@ class Handler(BaseHTTPRequestHandler):
             start = max(0, int((query.get("from") or ["0"])[0]))
         except ValueError:
             start = 0
+        # tail=N (dashboard v2, first open): start at the last N drawn events and say where that is,
+        # so a long run paints at once; the page fetches earlier ones from /events when scrolled up.
+        tail = None
+        if "from" not in query and (query.get("tail") or [""])[0].isdigit():
+            path0 = run.dir / "events.jsonl"
+            start = tail = tail_start(path0, int(query["tail"][0])) if path0.exists() else 0
+        # lean=1 (dashboard v2): each event cut like the agent view and the stream gzipped, flushed in
+        # sync points so every write can be read at once. Over Tailscale a long run went 940 KB -> ~100 KB.
+        lean = (query.get("lean") or [""])[0] == "1"
+        packer = zlib.compressobj(6, zlib.DEFLATED, 31) if lean and "gzip" in (self.headers.get("Accept-Encoding") or "") else None
         self.send_response(HTTPStatus.OK)
         self.send_header("Content-Type", "text/event-stream")
         self.send_header("Cache-Control", "no-store")
         self.send_header("Connection", "keep-alive")
+        if packer:
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
         self.end_headers()
 
+        def write(data: bytes) -> None:
+            self.wfile.write(packer.compress(data) if packer else data)
+
+        def flush() -> None:
+            if packer:
+                self.wfile.write(packer.flush(zlib.Z_SYNC_FLUSH))
+            self.wfile.flush()
+
+        if tail is not None:
+            write(f"event: window\ndata: {json.dumps({'from': tail})}\n\n".encode())
         path = run.dir / "events.jsonl"
         seq = 0
+        unflushed = 0
         last_meta = None
         last_beat = time.monotonic()
         try:
@@ -1429,22 +1644,30 @@ class Handler(BaseHTTPRequestHandler):
                             # a hidden step still takes its place (as an ignored "debug" event): the page
                             # resumes from the number of events it has, so numbering must not shift
                             data = HIDDEN_EVENT if person and self._hidden_line(stream_meta, line) else line.strip()
-                            self.wfile.write(f"event: timeline\ndata: {data}\n\n".encode())
-                            self.wfile.flush()
+                            if lean:
+                                data = lean_line(data)
+                            write(f"event: timeline\ndata: {data}\n\n".encode())
+                            unflushed += 1
+                            if unflushed >= STREAM_BATCH:  # a long backlog still starts painting early
+                                flush()
+                                unflushed = 0
                         seq += 1
                         continue
+                    if unflushed:  # caught up: send what we have in one write, not one per event
+                        flush()
+                        unflushed = 0
                     if line:  # partial line still being written
                         fh.seek(fh.tell() - len(line.encode()))
                     meta = fresh_meta(run)
                     snapshot = (meta["status"], meta.get("session_id"), meta.get("cost_usd"), meta.get("turns"))
                     if snapshot != last_meta:
                         shown = person_run(meta) if person else meta
-                        self.wfile.write(f"event: meta\ndata: {json.dumps(shown)}\n\n".encode())
-                        self.wfile.flush()
+                        write(f"event: meta\ndata: {json.dumps(shown)}\n\n".encode())
+                        flush()
                         last_meta = snapshot
                     if time.monotonic() - last_beat > HEARTBEAT_SECONDS:
-                        self.wfile.write(b": keep-alive\n\n")
-                        self.wfile.flush()
+                        write(b": keep-alive\n\n")
+                        flush()
                         last_beat = time.monotonic()
                     time.sleep(POLL_SECONDS)
         except (BrokenPipeError, ConnectionResetError):
@@ -1456,6 +1679,30 @@ class Handler(BaseHTTPRequestHandler):
             return hidden_from_person(meta, json.loads(line))
         except ValueError:
             return True  # unreadable: leave it out of someone's view rather than guess
+
+    def _v2_static(self, rest: list):
+        """Dashboard v2: the built web app under static/v2. Hashed assets are cached for good; any other
+        path gets index.html, so a deep link opens the app. Nothing outside the folder is ever served."""
+        root = (STATIC / "v2").resolve()
+        path = root.joinpath(*rest).resolve() if rest else root / "index.html"
+        if not path.is_relative_to(root) or not path.is_file():
+            path = root / "index.html"
+        if not path.is_file():
+            return self._error(HTTPStatus.NOT_FOUND, "dashboard v2 is not built")
+        body = path.read_bytes()
+        content_type = V2_TYPES.get(path.suffix, "application/octet-stream")
+        immutable = path.parent.name == "assets" and path.parent.parent == root
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", content_type)
+        if (content_type.startswith(("text/", "application/javascript", "image/svg", "application/json"))
+                and "gzip" in (self.headers.get("Accept-Encoding") or "")):
+            body = gzip.compress(body, compresslevel=6)
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "public, max-age=31536000, immutable" if immutable else "no-store")
+        self.end_headers()
+        self.wfile.write(body)
 
     def _static(self, name: str, content_type: str):
         body = (STATIC / name).read_bytes()

@@ -29,7 +29,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-DEFAULT_REPOS: tuple[str, ...] = ()  # which repos is the deployment's choice: NEO_CODE_MIRROR_REPOS
+DEFAULT_REPOS = ("AnyTeamAI/anyteam-mobile", "AnyTeamAI/anyteam-deskie", "AnyTeamAI/anyteam-backie",
+                 "AnyTeamAI/anyteam-design")
 STAMP = "neo-synced.json"  # in each mirror, read by neo-run and the brief
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 FETCH_TIMEOUT = 900  # a first fetch of the largest repo (design, ~2.5 GB)

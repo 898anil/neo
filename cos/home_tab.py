@@ -39,7 +39,8 @@ def _time_select(action: str, times: list[str], current: Optional[str]) -> dict:
 def view(name: str, logins: dict, brief: Optional[str], digest: Optional[str], runs: list[dict],
          watches: list[dict], lender: Optional[str] = None, dashboard_url: Optional[str] = None,
          pending: Optional[list[dict]] = None, policy: str = "", exchanges: Optional[list[dict]] = None,
-         cos: str = "", work: Optional[dict] = None, token_tools: Optional[dict] = None, slack: Optional[str] = None) -> dict:
+         cos: str = "", work: Optional[dict] = None, token_tools: Optional[dict] = None, slack: Optional[str] = None,
+         auto_accept: bool = False) -> dict:
     """logins: tool -> "own" | "lent" | "none" | "unknown", and "who": tool -> the email or username of their
     own sign-in. brief/digest: "HH:MM" or None (off).
     runs: today's {title, status, url}. watches: {id, name, every, enabled}. lender: whose logins are lent."""
@@ -110,6 +111,8 @@ def view(name: str, logins: dict, brief: Optional[str], digest: Optional[str], r
     if policy:
         blocks += [{"type": "divider"}, _text("*Questions from other people's CoS*: yours answers, declines or asks you, "
                                               f"by this policy (change it by telling me):\n>{policy[:1500]}")]
+        blocks.append(_text("*Auto-accept is on*: where it would ask you, it goes ahead. Say \"turn off auto-accept\" to be asked again."
+                            if auto_accept else "_To let it go ahead without asking you, say \"auto-accept requests from other neos\"._"))
         decided = {"answer": "answered", "deny": "declined", "ask_owner": "asked you", "sent": "you sent it",
                    "declined": "you declined"}
         for row in (exchanges or [])[:6]:

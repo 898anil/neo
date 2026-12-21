@@ -19,11 +19,12 @@ import time
 from pathlib import Path
 from typing import Optional
 
+from . import conclusion
 from .events import TRANSCRIPT_NORMALIZERS
 from .config import OWNER_MESSAGE_MARK, THREAD_CONTEXT_HEAD
 from .herdr import Herdr, HerdrError, agent_session_id
 from .interactive import RC_URL_RE, find_transcript
-from .runner import list_runs
+from .runner import Run, list_runs, valid_run_id
 from .store import JsonStore
 
 PANE_RE = re.compile(r"^w[0-9A-Za-z]{1,8}:p[0-9A-Za-z]{1,8}$")  # herdr ids go past 9 with letters: wB:p1
@@ -70,6 +71,33 @@ def _transcript_for(engine: str, session_id: Optional[str], cwd: str) -> Optiona
     return Path(value) if value else None
 
 
+def asks_owner(last_text: str) -> bool:
+    """Whether a finished reply waits on the owner. The agent's closing Status line says so (needs-you or
+    blocked); done, answered or waiting means an ending "Want me to...?" is an offer, not a question. Without
+    a Status line, a reply that ends in a question still counts."""
+    state = (conclusion.status_of(last_text or "") or {}).get("state")
+    if state:
+        return state in ("needs-you", "blocked")
+    return (last_text or "").rstrip().rstrip("*_` ").endswith("?")
+
+
+def agent_transcript(item: dict) -> Optional[Path]:
+    """The transcript of an agent row or card target. An agent in a person's account (cos/interactive.py)
+    is read from neo-run's copy in its run folder: neo's own lookup cannot see that account's folders."""
+    engine = item.get("engine")
+    if engine not in TRANSCRIPT_NORMALIZERS:
+        return None
+    run_id = item.get("run_id")
+    if run_id and valid_run_id(run_id):
+        try:
+            meta = Run(run_id).meta()
+        except (OSError, ValueError):
+            meta = {}
+        if meta.get("account") and meta.get("transcript_path"):
+            return Path(meta["transcript_path"])
+    return _transcript_for(engine, item.get("session_id"), item.get("cwd", ""))
+
+
 def _run_index() -> dict[tuple, dict]:
     """(herdr session, agent name) -> run meta, for agents the bot started."""
     index = {}
@@ -111,7 +139,7 @@ def _agent_row(session: str, agent: dict, runs: dict) -> dict:
         "last_active": last_active,
         "last_text": last_text,
         # herdr says "idle", but an agent whose last words are a question is waiting on you.
-        "asks": status in ("idle", "done") and last_text.rstrip().rstrip("*_` ").endswith("?"),
+        "asks": status in ("idle", "done") and asks_owner(last_text),
         "remote_url": _rc_urls.get(f"{session}/{agent.get('pane_id')}") or (run or {}).get("remote_url"),
         "run_id": run["id"] if run else None,
         "slack_thread": run.get("slack_thread") if run else None,
@@ -527,7 +555,7 @@ def agent_detail(session: str, pane_id: str) -> dict:
         if match:
             _rc_urls[f"{session}/{pane_id}"] = row["remote_url"] = match.group(0)
     events: list[dict] = []
-    transcript = _transcript_for(row["engine"], row["session_id"], row["cwd"]) if row["engine"] in TRANSCRIPT_NORMALIZERS else None
+    transcript = agent_transcript(row)
     if transcript and transcript.exists():
         events = recent_turns(transcript_events(row["engine"], transcript))
     run = runs.get((session, agent.get("name"))) or {}

@@ -7,6 +7,7 @@ is the memory: "what did we decide about X?" searches what you and your agents a
 from __future__ import annotations
 
 import json
+import tempfile
 from pathlib import Path
 from typing import Optional
 
@@ -81,8 +82,17 @@ SEARCH_SECONDS = 8.0
 INTERNAL_TITLES = ("Is this shell command read-only", "Reply with exactly")
 
 
+# Folders Neo's own writers work in (cos/digest.py, cos/cards.py): their sessions are Neo's, not yours.
+NEO_WORK_DIRS = str(Path(tempfile.gettempdir()) / "neo-")
+
+
 def is_internal(info: dict) -> bool:
-    return (info.get("title") or "").startswith(INTERNAL_TITLES)
+    return (info.get("title") or "").startswith(INTERNAL_TITLES) or (info.get("cwd") or "").startswith(NEO_WORK_DIRS)
+
+
+def _neo_own_path(path: Path) -> bool:
+    """Claude names each project folder after the working folder, so Neo's own show without opening a file."""
+    return path.parent.name.startswith("-" + NEO_WORK_DIRS.strip("/").replace("/", "-"))
 
 
 def _candidates() -> list[tuple[Path, str]]:
@@ -103,7 +113,7 @@ def search(query: str, limit: int = 25) -> dict:
     if len(needle) < 3:
         return {"results": [], "searched": 0, "total": 0}
     pattern = re.compile(re.escape(needle.encode()), re.IGNORECASE)
-    files = _candidates()
+    files = [(p, e) for p, e in _candidates() if not _neo_own_path(p)]
     deadline = time.monotonic() + SEARCH_SECONDS
     results, searched = [], 0
     for path, engine in files:
@@ -142,14 +152,35 @@ def search(query: str, limit: int = 25) -> dict:
 
 def recent(limit: int = 30) -> list[dict]:
     """The most recently active sessions, for browsing without a query."""
-    out = []
-    for path, engine in _candidates()[: limit * 4]:
-        info = session_info(path, engine)
+    return recent_page(limit)["results"]
+
+
+def recent_page(limit: int = 30, before: Optional[float] = None) -> dict:
+    """One page of recent sessions, newest first: only those last active before `before` (an mtime, the last
+    page's next_before). next_before is None when there is nothing older. Looks at no more than limit * 4
+    transcripts a page, so a run of Neo's own sessions can't make a page slow; the cursor still moves past them."""
+    out: list[dict] = []
+    looked, last, more = 0, None, False
+    for path, engine in _candidates():
+        if _neo_own_path(path):
+            continue
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            continue
+        if before is not None and mtime >= before:
+            continue
+        if len(out) >= limit or looked >= limit * 4:
+            more = True
+            break
+        looked, last = looked + 1, mtime
+        try:
+            info = session_info(path, engine)
+        except OSError:
+            continue
         if not is_internal(info):
             out.append(info)
-        if len(out) >= limit:
-            break
-    return out
+    return {"results": out, "next_before": last if more else None}
 
 
 def resume_args(engine: str, session_id: str) -> tuple[str, ...]:

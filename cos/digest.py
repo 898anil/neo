@@ -193,7 +193,8 @@ def target_for(key: str, overview: dict) -> Optional[dict]:
     for row in overview.get("agents", []):
         if fleet._seen_key(row) == key:
             return {"key": key, "kind": "agent", "engine": row["engine"], "session_id": row.get("session_id"),
-                    "cwd": row.get("cwd", ""), "title": row.get("title") or row.get("name") or key,
+                    "cwd": row.get("cwd", ""), "run_id": row.get("run_id"),
+                    "title": row.get("title") or row.get("name") or key,
                     "mtime": row.get("last_active") or 0, "working": row.get("attention") == "working"}
     return None
 
@@ -287,7 +288,8 @@ def after_card(target: dict) -> None:
 def _public(digest: dict) -> dict:
     # Drawn on every read, so a layout change shows at once without remaking any digest.
     html = digest_view.render(digest["data"]) if isinstance(digest.get("data"), dict) else clean(digest.get("html", ""))
-    return {"kind": digest.get("kind"), "html": html, "made_at": digest.get("made_at"), "model": digest.get("model")}
+    data = digest.get("data") if isinstance(digest.get("data"), dict) else None  # v2 draws these fields itself
+    return {"kind": digest.get("kind"), "html": html, "data": data, "made_at": digest.get("made_at"), "model": digest.get("model")}
 
 
 def status(key: str, overview: dict, now: Optional[float] = None) -> dict:
