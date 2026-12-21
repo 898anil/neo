@@ -117,6 +117,16 @@ class HomeTabTest(Base):
         self.assertEqual(brief["initial_option"]["value"], "09:00")
         self.assertNotIn("web dashboard", text)
 
+    def test_their_page_says_which_account_each_sign_in_is(self):
+        view = home_tab.view("Ajay", {"claude": "own", "codex": "own", "gh": "none",
+                                      "who": {"claude": "ajay@acme.com", "codex": "ajay@chatgpt.com", "gh": "stale"}},
+                             None, None, [], [])
+        text = str(view)
+        self.assertIn("your own account: ajay@acme.com", text)
+        self.assertIn("your own account: ajay@chatgpt.com", text)
+        self.assertNotIn("stale", text)  # only a sign-in of their own shows who it is
+        self.assertIn("*Doppler*  :hourglass:", text)  # a tool with no state still renders
+
 
 class ActThenUndoTest(Base):
     def test_a_plain_request_changes_the_setting_and_undo_puts_it_back(self):

@@ -307,23 +307,45 @@ def doppler_token(account: str) -> str:
 
 def signed_in(account: str, tool: str) -> Optional[bool]:
     """Whether the account has its own login for this tool; None when that can't be told."""
+    return status(account, tool)[0]
+
+
+_GH_ACCOUNT = re.compile(r"Logged in to \S+ account (\S+)")
+_CODEX_EMAIL = re.compile(r"^neo-run: codex account (\S+@\S+)\s*$", re.M)  # neo-run reads it from the id token
+
+
+def status(account: str, tool: str) -> tuple[Optional[bool], str]:
+    """(own login: True, False or None when that can't be told; who it is signed in as, or "").
+    Who is an email for Claude, Codex and Google Cloud, a username for GitHub; Doppler doesn't say."""
     try:
         code, out = run(account, tool, "status")
     except (OSError, subprocess.SubprocessError):
-        return None
+        return None, ""
+    lines = [l.strip() for l in out.splitlines() if l.strip() and not l.startswith("neo-run:")]
     if tool == "gcloud":
-        return "@" in out if code == 0 else None
+        if code != 0:
+            return None, ""
+        who = next((l for l in lines if "@" in l), "")
+        return bool(who), who
     if tool == "doppler":
-        return code == 0 and "error" not in out.lower()
+        return code == 0 and "error" not in out.lower(), ""
     if tool == "claude":
         match = re.search(r"\{.*\}", out, re.S)
         try:
-            return bool(json.loads(match.group(0)).get("loggedIn")) if match else None
+            data = json.loads(match.group(0)) if match else None
         except json.JSONDecodeError:
-            return None
+            data = None
+        if not isinstance(data, dict):
+            return None, ""
+        own = bool(data.get("loggedIn"))
+        return own, str(data.get("email") or "") if own else ""
     if "not logged in" in out.lower() or "not logged into" in out.lower():
-        return False
-    return True if code == 0 and "logged in" in out.lower() else None
+        return False, ""
+    if not (code == 0 and "logged in" in out.lower()):
+        return None, ""
+    found = (_GH_ACCOUNT if tool == "gh" else _CODEX_EMAIL if tool == "codex" else None)
+    match = found.search(out) if found else None
+    return True, match.group(1) if match else ""
 
 
 def _tail(text: str) -> str:

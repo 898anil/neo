@@ -132,6 +132,42 @@ class LoginTest(Base):
             self.assertTrue(logins.signed_in("neo-ajay", "claude"))
             self.assertTrue(logins.signed_in("neo-ajay", "codex"))
 
+    def test_status_says_which_account_each_tool_is_signed_in_as(self):
+        outputs = {
+            "claude": (0, 'neo-run: neo-ajay in /x; logins claude=own\n{"loggedIn": true, "email": "ajay@acme.com"}'),
+            "codex": (0, "neo-run: codex account ajay@openai-login.com\nLogged in using ChatGPT\n"),
+            "gh": (0, "github.com\n  ✓ Logged in to github.com account ajay-acme (keyring)\n"),
+            "gcloud": (0, "neo-run: neo-ajay in /x; logins claude=own\najay@acme.com\n"),
+            "doppler": (0, "NAME  WORKPLACE\nlaptop  Acme\n"),
+        }
+        for tool, out in outputs.items():
+            with patch.object(logins, "run", return_value=out):
+                self.assertTrue(logins.status("neo-ajay", tool)[0], tool)
+        expected = {"claude": "ajay@acme.com", "codex": "ajay@openai-login.com", "gh": "ajay-acme",
+                    "gcloud": "ajay@acme.com", "doppler": ""}
+        for tool, who in expected.items():
+            with patch.object(logins, "run", return_value=outputs[tool]):
+                self.assertEqual(logins.status("neo-ajay", tool)[1], who, tool)
+        with patch.object(logins, "run", return_value=(0, '{"loggedIn": false}')):
+            self.assertEqual(logins.status("neo-ajay", "claude"), (False, ""))
+        with patch.object(logins, "run", side_effect=OSError):
+            self.assertEqual(logins.status("neo-ajay", "codex"), (None, ""))
+
+    def test_neo_run_tells_codex_status_its_email_from_the_id_token_only(self):
+        import base64
+        sys.path.insert(0, str(ROOT / "tests"))
+        from test_accounts import load_script
+        mod = load_script("neo-run")
+        claims = base64.urlsafe_b64encode(json.dumps({"email": "ajay@acme.com"}).encode()).decode().rstrip("=")
+        home = self.dir / "home"
+        (home / ".codex").mkdir(parents=True)
+        (home / ".codex" / "auth.json").write_text(json.dumps({"tokens": {"id_token": f"h.{claims}.sig", "access_token": "secret"}}))
+        self.assertEqual(mod.codex_email(home), "ajay@acme.com")
+        (home / ".codex" / "auth.json").write_text(json.dumps({"tokens": {"id_token": "not-a-jwt"}}))
+        self.assertEqual(mod.codex_email(home), "")
+        (home / ".codex" / "auth.json").write_text(json.dumps({"tokens": {"id_token": "h.e30.sig"}}))  # {} : no email
+        self.assertEqual(mod.codex_email(home), "")
+
 
 class DailyTest(Base):
     def test_brief_and_digest_times(self):
