@@ -36,6 +36,7 @@ later if needed.
 from __future__ import annotations
 
 import argparse
+import base64
 import fcntl
 import json
 import os
@@ -161,6 +162,24 @@ def own_logins(home: Path) -> dict:
         "codex": bool(codex.get("OPENAI_API_KEY"))
                  or (isinstance(tokens, dict) and bool(tokens.get("access_token") or tokens.get("refresh_token"))),
     }
+
+
+CODEX_STATUS = ("codex", "login", "status")
+
+
+def codex_email(home: Path) -> str:
+    """The email Codex is signed in as, from the id token's claims in ~/.codex/auth.json ("" if none).
+    Only the claims are decoded and only the email leaves; `codex login status` itself doesn't say."""
+    tokens = _json_file(home / ".codex" / "auth.json").get("tokens") or {}
+    parts = str(tokens.get("id_token") or "").split(".") if isinstance(tokens, dict) else []
+    if len(parts) != 3:
+        return ""
+    try:
+        claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
+    except (ValueError, TypeError):
+        return ""
+    email = claims.get("email") if isinstance(claims, dict) else None
+    return email if isinstance(email, str) and re.fullmatch(r"[^\s@]+@[^\s@]+", email) else ""
 
 
 TOKEN_NAME = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
@@ -664,6 +683,10 @@ def main() -> int:
     if tty and os.path.basename(argv[0]) == "claude":
         prepare_live_claude(home)
     say(f"{home.name} in {cwd}; logins " + " ".join(f"{k}={v}" for k, v in used.items()))
+    if (os.path.basename(argv[0]), *argv[1:]) == CODEX_STATUS and used["codex"] == "own":
+        email = codex_email(home)
+        if email:  # for neo's Home tab: which account their Codex is (cos/logins.py status)
+            say(f"codex account {email}")
 
     # Handlers before the engine starts: a stop that lands in between must still reach it.
     child: list = []

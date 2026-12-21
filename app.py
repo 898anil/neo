@@ -1439,11 +1439,11 @@ async def handle_login(client, channel: str, thread_ts: str, user: Optional[str]
     if req.command == "logins":
         rows = []
         for tool in logins.TOOLS:
-            own = await asyncio.to_thread(logins.signed_in, account, tool)
+            own, who = await asyncio.to_thread(logins.status, account, tool)
             lent = _lent(user)[tool]
             if tool == "doppler" and not _owner_user(user):
                 lent = bool(await asyncio.to_thread(accounts._shared_doppler, account))
-            state = ("your own login" if own else f"{owner_name()}'s, lent (`@neo login {tool}` to use yours)" if lent
+            state = (f"your own login{f' ({who})' if who else ''}" if own else f"{owner_name()}'s, lent (`@neo login {tool}` to use yours)" if lent
                      else f"not signed in (`@neo login {tool}`)") if own is not None else "couldn't tell"
             rows.append(f"• {home_tab.TOOL_NAMES.get(tool, tool)}: {state}")
         mine = tokens.connected(user)
@@ -1762,10 +1762,11 @@ async def login_states(client, user: str, fresh: bool = False) -> dict:
     if not accounts.enabled():
         return {tool: "unknown" for tool in logins.TOOLS}
     account = await _account_of(client, user)
-    lent, states = _lent(user), {}
+    lent, states, who = _lent(user), {}, {}
     for tool in logins.TOOLS:
-        own = await asyncio.to_thread(logins.signed_in, account, tool)
+        own, who[tool] = await asyncio.to_thread(logins.status, account, tool)
         states[tool] = "unknown" if own is None else "own" if own else "lent" if lent[tool] else "none"
+    states["who"] = {tool: name for tool, name in who.items() if name and states[tool] == "own"}
     if states.get("doppler") == "none" and not _owner_user(user):
         if await asyncio.to_thread(accounts._shared_doppler, account):
             states["doppler"] = "lent"
