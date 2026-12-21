@@ -106,6 +106,7 @@ def account_uid(account):
         return None
 
 STATIC = Path(__file__).resolve().parent / "static"
+DEFAULT_DASHBOARD = "/v2/"  # where / sends the browser
 V2_TYPES = {".html": "text/html; charset=utf-8", ".js": "application/javascript; charset=utf-8",
             ".css": "text/css; charset=utf-8", ".woff2": "font/woff2", ".woff": "font/woff",
             ".svg": "image/svg+xml", ".png": "image/png", ".json": "application/json"}
@@ -830,7 +831,9 @@ class Handler(BaseHTTPRequestHandler):
             self._v2_static(parts[1:])
             return True
         if not parts:
-            self._static("index.html", "text/html; charset=utf-8")
+            self._to_default_dashboard()
+        elif parts == ["v1"]:
+            self._static("index.html", "text/html; charset=utf-8")  # the classic dashboard
         elif parts == ["api", "overview"]:
             # Each agent and task carries needs / result (home.annotate), so its row can say Idle, Partly done, Needs you.
             listed = fleet.overview(viewer)
@@ -1714,14 +1717,27 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self._remember_token()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _remember_token(self):
+        """Remember a good ?token= as a cookie, so a phone bookmark without it keeps working."""
         query_token = (parse_qs(urlparse(self.path).query).get("token") or [""])[0]
         if query_token and self._token_ok():
-            # Remember the token so a phone bookmark without ?token= keeps working.
             from .dashlink import public_url
             secure = "; Secure" if public_url().startswith("https://") else ""
             self.send_header("Set-Cookie", f"cos_token={query_token}; Path=/; Max-Age=2592000; HttpOnly; SameSite=Strict{secure}")
+
+    def _to_default_dashboard(self):
+        """/ opens dashboard v2 (the classic one is at /v1). The browser keeps the #fragment across the
+        redirect, so old Slack links (#<run id>, #/agent/..., #/finding/...) still land, and ?token= leaves the address."""
+        self.send_response(HTTPStatus.FOUND)
+        self.send_header("Location", DEFAULT_DASHBOARD)
+        self.send_header("Cache-Control", "no-store")
+        self._remember_token()
+        self.send_header("Content-Length", "0")
         self.end_headers()
-        self.wfile.write(body)
 
 
 def adopt_orphans() -> list[str]:

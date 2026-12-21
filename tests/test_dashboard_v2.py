@@ -68,6 +68,40 @@ class V2RouteTest(Base):
         self.assertEqual(status, 403)
         self.assertNotIn(b'<div id="root"', body)
 
+    # v2 is the default: / sends the browser to /v2/, and the classic dashboard stays at /v1.
+
+    def test_root_redirects_to_v2(self):
+        status, headers, body = self.raw("/")
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["Location"], "/v2/")
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertEqual(body, b"")
+
+    def test_root_remembers_a_good_token_and_drops_it_from_the_address(self):
+        with unittest.mock.patch.object(server.Handler, "_token_ok", return_value=True):
+            status, headers, _ = self.raw("/?token=owner-secret")
+        self.assertEqual(status, 302)
+        self.assertEqual(headers["Location"], "/v2/")
+        self.assertIn("cos_token=owner-secret;", headers["Set-Cookie"])
+        self.assertIn("HttpOnly", headers["Set-Cookie"])
+
+    def test_root_does_not_remember_a_bad_token(self):
+        h = self.handler("/?token=nope", headers={"Authorization": "Bearer owner-secret"})
+        h.requestline, h.log_request = "GET /?token=nope HTTP/1.1", lambda *a: None
+        with unittest.mock.patch.object(server.Handler, "_token_ok", return_value=False):
+            h._to_default_dashboard()
+        self.assertNotIn(b"Set-Cookie", h.wfile.getvalue())
+
+    def test_root_needs_the_same_access_as_the_dashboard(self):
+        status, headers, _ = self.raw("/", token=None)
+        self.assertEqual(status, 403)
+        self.assertNotIn("Location", headers)
+
+    def test_classic_dashboard_is_at_v1(self):
+        h = self.handler("/v1", headers={"Authorization": "Bearer owner-secret"})
+        h.do_GET()
+        self.assertEqual(h.out[-1], (200, "index.html"))
+
 
 class GlanceHomeTest(Base):
     MOVED = {"key": "loop:a", "kind": "loop", "href": "#/run/1", "at": 5.0, "source": None, "title": "t", "line": "x" * 5000,

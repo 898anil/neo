@@ -113,7 +113,7 @@ class PersonViewTest(Base):
         mine = Run.create("claude", "fix the login test", str(self.dir), "full", source="slack", extra={"slack_user": AJAY})
         theirs = Run.create("claude", "owner things", str(self.dir), "full", source="slack", extra={"slack_user": YOSH})
         cookie = dashlink.session_value(AJAY)
-        h = self.handler("/", cookie=cookie)
+        h = self.handler("/v1", cookie=cookie)
         h.do_GET()
         self.assertEqual(h.out[-1], (200, "index.html"))  # the same dashboard as the owner's, with their own things
         h = self.handler("/api/me", cookie=cookie)
@@ -140,7 +140,7 @@ class PersonViewTest(Base):
         self.assertEqual(h.out[-1][0], 403)
 
     def test_the_owner_signed_in_from_slack_gets_the_full_dashboard(self):
-        h = self.handler("/", cookie=dashlink.session_value(OWNER))
+        h = self.handler("/v1", cookie=dashlink.session_value(OWNER))
         h.do_GET()
         self.assertEqual(h.out[-1], (200, "index.html"))
 
