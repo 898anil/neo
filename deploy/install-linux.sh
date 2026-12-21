@@ -136,7 +136,8 @@ echo "  accounts: $(getent group neo-people | cut -d: -f4 | tr ',' ' ' | sed 's/
 echo "  NEO_ACCOUNTS=$(env_get NEO_ACCOUNTS)"
 
 say "systemd unit $UNIT.service"
-install -d -o "$SVC_USER" -g "$SVC_USER" -m 700 "$LOG_DIR"
+# ~/.neo is named too: install -d leaves a parent it creates to root, and neo keeps its memory and settings there.
+install -d -o "$SVC_USER" -g "$SVC_USER" -m 700 "$SVC_HOME/.neo" "$LOG_DIR"
 HERDR_SESSION="$(env_get NEO_HERDR_SESSION)"; HERDR_SESSION="${HERDR_SESSION:-neo}"
 [[ "$HERDR_SESSION" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo "Invalid NEO_HERDR_SESSION"; exit 1; }
 cat > "/etc/systemd/system/$UNIT-herdr.service" <<UNIT_EOF
