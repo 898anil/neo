@@ -32,6 +32,10 @@ RESULT_EMOJI = {"worked": ":white_check_mark:", "answered": ":white_check_mark:"
 def _ledger_key(item: dict, reason: str) -> str:
     # A waiting item pings again when it asks something new (a later `at`); a regression pings again
     # only when it regresses again (a later regressed_at), not every time the checker re-reports it.
+    # An agent that keeps running on its own (a background check) and ends each turn with a question is
+    # still waiting on the same answer: it pings again only after someone sent it a new prompt.
+    if reason == "waiting" and item.get("kind") == "agent" and item.get("prompts") is not None:
+        return f"{item['key']}|{reason}|p{int(item['prompts'])}"
     at = item.get("regressed_at") if reason == "regressed" else item.get("at")
     return f"{item['key']}|{reason}|{int(at or 0)}"
 

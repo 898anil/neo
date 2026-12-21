@@ -14,6 +14,8 @@ spec on that pipe, never on the command line or on disk:
     cwd       folder inside this account's home ("" for ~/code)
     env       variables for the engine (run id, Slack thread, model); a few names are refused
     files     {NAME: text} written to a private folder for this turn (the system prompt)
+    shared_files  {id, files: [{name, data (base64)}]} another person's neo sent with its request: written to
+              ~/.neo-shared/<id>/ for this turn (cos/a2a_files.py)
     shared    the owner's logins, used only for what this account has not logged in to itself:
               claude_token, gh_token, openai_key
     git_name, git_email   commit identity when this account has none of its own
@@ -162,24 +164,6 @@ def own_logins(home: Path) -> dict:
         "codex": bool(codex.get("OPENAI_API_KEY"))
                  or (isinstance(tokens, dict) and bool(tokens.get("access_token") or tokens.get("refresh_token"))),
     }
-
-
-CODEX_STATUS = ("codex", "login", "status")
-
-
-def codex_email(home: Path) -> str:
-    """The email Codex is signed in as, from the id token's claims in ~/.codex/auth.json ("" if none).
-    Only the claims are decoded and only the email leaves; `codex login status` itself doesn't say."""
-    tokens = _json_file(home / ".codex" / "auth.json").get("tokens") or {}
-    parts = str(tokens.get("id_token") or "").split(".") if isinstance(tokens, dict) else []
-    if len(parts) != 3:
-        return ""
-    try:
-        claims = json.loads(base64.urlsafe_b64decode(parts[1] + "=" * (-len(parts[1]) % 4)))
-    except (ValueError, TypeError):
-        return ""
-    email = claims.get("email") if isinstance(claims, dict) else None
-    return email if isinstance(email, str) and re.fullmatch(r"[^\s@]+@[^\s@]+", email) else ""
 
 
 TOKEN_NAME = re.compile(r"^[A-Z][A-Z0-9_]{2,40}$")
@@ -342,6 +326,10 @@ def alive(pid: int) -> bool:
     return True
 
 
+SHARED = ".neo-shared"  # files another person's neo sent (write_shared)
+SHARED_ID = re.compile(r"[A-Za-z0-9]{1,40}")
+
+
 def sweep(root: Path, now: float) -> None:
     """Remove turn folders whose neo-run is gone without cleaning up: closing a live agent's herdr pane
     kills the whole job at once (SIGKILL), so its folder is never removed by the neo-run that made it."""
@@ -361,6 +349,12 @@ def sweep(root: Path, now: float) -> None:
             except OSError:
                 gone = False
         if gone:
+            try:  # files another neo sent that turn (write_shared)
+                left = (folder / ".shared").read_text().strip()
+            except (OSError, ValueError):
+                left = ""
+            if SHARED_ID.fullmatch(left):
+                shutil.rmtree(root.parent / SHARED / left, ignore_errors=True)
             shutil.rmtree(folder, ignore_errors=True)
 
 
@@ -381,6 +375,33 @@ def write_files(home: Path, run_id: str, files: dict) -> tuple[Path, dict]:
             fh.write(str(text))
         paths[name] = str(path)
     return folder, paths
+
+
+def write_shared(home: Path, shared, turn: Path) -> "Path | None":
+    """The files another neo sent with its request, in ~/.neo-shared/<id>/; returns the folder, which goes when
+    the turn ends. ~/.neo-shared can be entered but not listed, so a run answering someone else can't find it.
+    turn: this turn's folder, which notes the id for sweep()."""
+    if not shared:
+        return None
+    request_id = str(shared.get("id") or "")
+    if not SHARED_ID.fullmatch(request_id):
+        fail("bad shared files id")
+    root = home / SHARED
+    if root.is_symlink():
+        fail(f"{root} is a link")
+    root.mkdir(exist_ok=True, mode=0o300)
+    root.chmod(0o300)
+    folder = root / request_id
+    shutil.rmtree(folder, ignore_errors=True)  # left by a turn that was killed
+    (turn / ".shared").write_text(request_id)
+    folder.mkdir(mode=0o700)
+    for row in shared.get("files") or []:
+        name = str(row.get("name") or "")
+        if not name or "/" in name or "\0" in name or name.startswith("."):
+            fail(f"bad file name: {name!r}")
+        with os.fdopen(os.open(folder / name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as fh:
+            fh.write(base64.b64decode(row.get("data") or ""))
+    return folder
 
 
 TERM_RE = re.compile(r"^[A-Za-z0-9._+-]{1,64}$")
@@ -683,10 +704,6 @@ def main() -> int:
     if tty and os.path.basename(argv[0]) == "claude":
         prepare_live_claude(home)
     say(f"{home.name} in {cwd}; logins " + " ".join(f"{k}={v}" for k, v in used.items()))
-    if (os.path.basename(argv[0]), *argv[1:]) == CODEX_STATUS and used["codex"] == "own":
-        email = codex_email(home)
-        if email:  # for neo's Home tab: which account their Codex is (cos/logins.py status)
-            say(f"codex account {email}")
 
     # Handlers before the engine starts: a stop that lands in between must still reach it.
     child: list = []
@@ -718,8 +735,9 @@ def main() -> int:
     def take_terminal() -> None:  # in the engine, before it runs: it must never read as a background job
         give_terminal(term, os.getpgrp())
 
-    copied, copying = threading.Event(), None
+    copied, copying, shared = threading.Event(), None, None
     try:
+        shared = write_shared(home, spec.get("shared_files"), folder)
         started = time.time()
         if tty:
             child.append(subprocess.Popen(argv, cwd=str(cwd), env=env, process_group=0, preexec_fn=take_terminal))
@@ -741,6 +759,8 @@ def main() -> int:
         if copying:
             copying.join(timeout=5)
         shutil.rmtree(folder, ignore_errors=True)
+        if shared:
+            shutil.rmtree(shared, ignore_errors=True)
     return code if code >= 0 else 128 - code
 
 

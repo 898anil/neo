@@ -11,7 +11,7 @@ import time
 from datetime import datetime
 from typing import Optional
 
-from cos import cards, digest, fleet, home, loops, mentions, pause, urgent, work
+from cos import cards, digest, fleet, home, loop_reconcile, loops, mentions, pause, urgent, work
 from cos.store import JsonStore
 
 log = logging.getLogger("neo")
@@ -97,8 +97,15 @@ async def loop_scheduler() -> None:
                 prs = await asyncio.to_thread(work.prs, False, viewer)  # theirs, with their own gh login
                 if not prs.get("error"):  # an empty list from a failed fetch would look like every PR merged
                     await asyncio.to_thread(loops.sync_prs, prs.get("mine") or [], viewer)
+            # What GitHub alone can settle (closed PRs, docs, apply-on-merge repos, quiet alerts) first, so
+            # the model's check is not spent on it and Home does not ask about it meanwhile.
+            await asyncio.to_thread(loop_reconcile.run)
             for viewer in [None] + [r[0] for r in recipients(None, "") if r[0]]:  # each person's in their own account
-                started = await asyncio.to_thread(loops.start_check, viewer)
+                try:
+                    started = await asyncio.to_thread(loops.start_check, viewer)
+                except Exception:  # noqa: BLE001 - one person's check must not stop everyone else's
+                    log.exception("loop follow-up failed to start for %s", viewer or "owner")
+                    continue
                 if started:
                     log.info("loop follow-up started for %s: %s", viewer or "owner", started["id"])
         except Exception:  # noqa: BLE001

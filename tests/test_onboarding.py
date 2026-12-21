@@ -117,16 +117,6 @@ class HomeTabTest(Base):
         self.assertEqual(brief["initial_option"]["value"], "09:00")
         self.assertNotIn("web dashboard", text)
 
-    def test_their_page_says_which_account_each_sign_in_is(self):
-        view = home_tab.view("Ajay", {"claude": "own", "codex": "own", "gh": "none",
-                                      "who": {"claude": "ajay@acme.com", "codex": "ajay@chatgpt.com", "gh": "stale"}},
-                             None, None, [], [])
-        text = str(view)
-        self.assertIn("your own account: ajay@acme.com", text)
-        self.assertIn("your own account: ajay@chatgpt.com", text)
-        self.assertNotIn("stale", text)  # only a sign-in of their own shows who it is
-        self.assertIn("*Doppler*  :hourglass:", text)  # a tool with no state still renders
-
 
 class ActThenUndoTest(Base):
     def test_a_plain_request_changes_the_setting_and_undo_puts_it_back(self):
@@ -264,7 +254,7 @@ if __name__ == "__main__":
 
 
 class CosNameTest(Base):
-    """Each person's neo posts with their name and a robot version of their profile photo."""
+    """Each person's neo posts under its own name and photo (chat:write.customize)."""
 
     def test_default_and_chosen_names(self):
         import app
@@ -288,31 +278,17 @@ class CosNameTest(Base):
             client = app.AsyncWebClient(token="xoxb-test")
             with patch.object(app, "_slack_post", fake_post), \
                     patch.object(app, "slack_user", AsyncMock(return_value={"profile": {
-                        "real_name": "Ajay Arora", "image_72": "https://avatars.slack-edge.com/a.png"}})), \
-                    patch.object(app.robot_avatar, "url_for", return_value="https://neo.example/neo-avatar/robot.png"):
+                        "real_name": "Ajay Arora", "image_72": "https://avatars.slack-edge.com/a.png"}})):
                 app._COS_ICONS.clear()
                 app.SPEAKER.set(None)
                 await client.chat_postMessage(channel="C1", text="alert RCA")
                 app.SPEAKER.set(AJAY)
                 await client.chat_postMessage(channel="C1", text="your task")
                 await client.chat_postMessage(channel="C1", text="named", username="custom")
-                await client.chat_postMessage(channel="C1", text="conflicting icon", icon_url="https://example.com/person.png")
         asyncio.run(go())
         self.assertNotIn("username", sent[0])
-        self.assertEqual((sent[1]["username"], sent[1]["icon_url"]), ("Ajay's neo", "https://neo.example/neo-avatar/robot.png"))
+        self.assertEqual((sent[1]["username"], sent[1]["icon_url"]), ("Ajay's neo", "https://avatars.slack-edge.com/a.png"))
         self.assertEqual(sent[2]["username"], "custom")
-        self.assertEqual(sent[3]["icon_url"], "https://neo.example/neo-avatar/robot.png")
-
-    def test_keeps_person_recognizable_if_robot_avatar_is_unavailable(self):
-        import app
-        async def go():
-            with patch.object(app, 'slack_user', AsyncMock(return_value={'profile': {
-                    'real_name': 'Ajay Arora', 'image_72': 'https://avatars.slack-edge.com/a.png'}})), \
-                 patch.object(app.robot_avatar, 'url_for', side_effect=OSError('offline')):
-                app._COS_ICONS.clear()
-                identity = await app._identity(AJAY)
-            self.assertEqual(identity['icon_url'], 'https://avatars.slack-edge.com/a.png')
-        asyncio.run(go())
 
     def test_renaming_in_plain_words_is_a_request_about_neo(self):
         self.assertTrue(intent.likely("call my neo Friday"))

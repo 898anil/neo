@@ -3,18 +3,136 @@
 
     neo-ask --tried "what I already tried" [--to <name>] "one self-contained question"
     neo-ask --work --tried "what I already tried" [--to <name>] "what needs doing"   (returns a task id at once)
-    neo-ask --status [task id]
+    neo-ask --file report.pdf --tried "..." "what does section 3 of the report mean for billing?"   (the whole file goes)
+    neo-ask --tell --to <name> [--file <path>] "a message for them"   (kept for them, files too; nothing is asked)
+    neo-ask --tell --task <task id> "news on work you did for them, ending in a Status line"
+    neo-ask --inbox [message id]   (what other neos sent your person; with an id, saves its files in ~/neo-inbox)
+    neo-ask --status [task or message id]
+    neo-ask --wait <task id>   (until that work is done, or 9 minutes)
 
 Only works inside a run neo started: the run's NEO_RUN_ID, NEO_A2A_TOKEN and NEO_A2A_URL say who is asking.
-Prints the answer (or why there is none) and waits for it, up to 15 minutes.
+Prints the answer (or why there is none) and waits for it, up to 10 minutes. A reply too long for an agent's
+shell output is saved whole to a file, and its path printed.
 """
 
 import argparse
+import base64
 import json
 import os
 import sys
+import tempfile
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
+
+SHOWN = 20_000  # an agent's shell output is cut at about 30,000 characters
+MAX_FILE = 20 * 1024 * 1024
+
+
+def send_file(url: str, token: str, run_id: str, path: str) -> str:
+    """Hand one file to neo for the ask that follows; returns its id. Exits with the reason if it can't."""
+    if not os.path.isfile(path):
+        sys.exit(f"neo-ask: no file at {path}; nothing was asked")
+    size = os.path.getsize(path)
+    if not 0 < size <= MAX_FILE:
+        sys.exit(f"neo-ask: {path} is {size} bytes; it must be between 1 byte and {MAX_FILE // (1024 * 1024)} MB; nothing was asked")
+    with open(path, "rb") as fh:
+        data = fh.read()
+    req = urllib.request.Request(f"{url}/api/a2a/file", data=data, method="POST", headers={
+        "Content-Type": "application/octet-stream", "X-Neo-Token": token, "X-Neo-Run": run_id,
+        "X-Neo-Filename": urllib.parse.quote(os.path.basename(path))})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as resp:
+            out = json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        sys.exit(f"neo-ask: {path} wasn't sent: {exc.read().decode(errors='replace')[:300]}; nothing was asked")
+    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        sys.exit(f"neo-ask: {path} wasn't sent: {exc}; nothing was asked")
+    if out.get("status") != "ok":
+        sys.exit(f"neo-ask: {path} wasn't sent: {out.get('text', 'refused')}; nothing was asked")
+    return out["id"]
+
+
+def show(text: str) -> None:
+    """The whole reply, or where the whole of it is."""
+    if len(text) <= SHOWN:
+        print(text)
+        return
+    try:
+        fd, path = tempfile.mkstemp(prefix="neo-reply-", suffix=".md")
+        with os.fdopen(fd, "w") as fh:
+            fh.write(text)
+    except OSError as exc:
+        print(f"(couldn't save the reply to a file: {exc})\n{text}")
+        return
+    print(f"The whole reply is {len(text):,} characters, saved in {path}. Read all of that file; it starts:\n\n{text[:2000]}\n[...]")
+
+
+WAIT_SECONDS = 540  # under the 10 minutes an agent's shell command may take
+ENDED = ("done", "blocked", "failed", "declined", "stopped", "waiting_owner")
+
+
+def wait_for(url: str, token: str, run_id: str, task: str) -> int:
+    """Poll a task until it ends or someone has to approve it. neo restarting in between is not an answer."""
+    body = json.dumps({"run_id": run_id, "status": True, "task": task}).encode()
+    end, out, trouble = time.monotonic() + WAIT_SECONDS, {}, ""
+    while True:
+        req = urllib.request.Request(f"{url}/api/a2a/ask", data=body, method="POST",
+                                     headers={"Content-Type": "application/json", "X-Neo-Token": token})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                out, trouble = json.loads(resp.read()), ""
+        except urllib.error.HTTPError as exc:
+            print(f"neo-ask refused: {exc.read().decode(errors='replace')[:300]}")
+            return 1
+        except (urllib.error.URLError, TimeoutError, ValueError, OSError) as exc:
+            trouble = str(exc)
+        state = out.get("state")
+        if not trouble and (state in ENDED or not state):
+            print(f"[{state or out.get('status', '?')}]")
+            show(str(out.get("text") or ""))
+            return 0 if state in ("done", "waiting_owner") else 3
+        if time.monotonic() >= end:
+            print(f"[{'no word from neo: ' + trouble if trouble else 'still going'}] Run `neo-ask --wait {task}` again to keep waiting.")
+            show(str(out.get("text") or ""))
+            return 0
+        time.sleep(10)
+
+
+def post(url: str, token: str, body: dict, timeout: int = 120) -> dict:
+    req = urllib.request.Request(f"{url}/api/a2a/ask", data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json", "X-Neo-Token": token})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read())
+    except urllib.error.HTTPError as exc:
+        sys.exit(f"neo-ask refused: {exc.read().decode(errors='replace')[:300]}")
+    except (urllib.error.URLError, TimeoutError, ValueError) as exc:
+        sys.exit(f"neo-ask couldn't reach neo: {exc}")
+
+
+def inbox(url: str, token: str, run_id: str, message: str) -> int:
+    """Print what other neos sent; for one message, also save its files in this account, readable by it alone."""
+    message = "" if message == "all" else message
+    out = post(url, token, {"run_id": run_id, "inbox": True, "message": message})
+    show(str(out.get("text") or ""))
+    code = 0 if out.get("status") == "ok" else 3
+    for number, name in enumerate(out.get("files") or []):
+        got = post(url, token, {"run_id": run_id, "inbox": True, "message": message, "file": number})
+        if got.get("status") != "ok":
+            print(f"{name}: {got.get('text', 'refused')}")
+            code = 3
+            continue
+        folder = os.path.join(os.path.expanduser("~"), "neo-inbox", os.path.basename(message))
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        path = os.path.join(folder, os.path.basename(got["name"]))
+        if os.path.lexists(path):
+            os.unlink(path)  # saved before
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as fh:
+            fh.write(base64.b64decode(got["data"]))
+        print(f"saved {path} ({os.path.getsize(path)} bytes)")
+    return code
 
 
 def main() -> int:
@@ -24,16 +142,30 @@ def main() -> int:
     parser.add_argument("--work", action="store_true", help="ask them to do it with their access (a background task)")
     parser.add_argument("--status", nargs="?", const="all", default=None, metavar="TASK",
                         help="how the work you asked for is going (one task id, or all)")
+    parser.add_argument("--tell", action="store_true", help="hand them a message (and files) instead of asking; it is kept for them")
+    parser.add_argument("--task", default="", help="with --tell: the task of theirs this is news on")
+    parser.add_argument("--inbox", nargs="?", const="all", default=None, metavar="MESSAGE",
+                        help="what other neos sent your person; with a message id, save its files")
+    parser.add_argument("--wait", default="", metavar="TASK", help="wait for work you asked for to end, and print its result")
     parser.add_argument("--to", default="", help="whose chief of staff to ask (a first name), if you know")
+    parser.add_argument("--file", action="append", default=[], metavar="PATH",
+                        help="send this file, whole, with the question or work (repeat for more, up to 5)")
     args = parser.parse_args()
     url, token, run_id = (os.environ.get(k, "") for k in ("NEO_A2A_URL", "NEO_A2A_TOKEN", "NEO_RUN_ID"))
     if not (url and token and run_id):
-        print("neo-ask only works inside a run neo started (and not while answering someone else's question).")
+        print("neo-ask only works inside a run neo started for a person.")
         return 2
-    if args.status is None and not (args.question and args.tried):
-        parser.error("give --tried and the question (or --status)")
-    body = json.dumps({"run_id": run_id, "question": args.question, "tried": args.tried, "to": args.to, "work": args.work,
-                       "status": args.status is not None, "task": "" if args.status in (None, "all") else args.status}).encode()
+    if args.wait:
+        return wait_for(url, token, run_id, args.wait)
+    if args.inbox is not None:
+        return inbox(url, token, run_id, args.inbox)
+    if args.tell and not (args.question and (args.to or args.task)):
+        parser.error("--tell needs the message, and --to <name> or --task <id>")
+    if args.status is None and not args.tell and not (args.question and args.tried):
+        parser.error("give --tried and the question (or --status, --wait)")
+    files = [] if args.status is not None else [send_file(url, token, run_id, path) for path in args.file]
+    body = json.dumps({"run_id": run_id, "files": files, "question": args.question, "tried": args.tried, "to": args.to, "work": args.work, "tell": args.tell,
+                       "status": args.status is not None, "task": args.task if args.tell else "" if args.status in (None, "all") else args.status}).encode()
     req = urllib.request.Request(f"{url}/api/a2a/ask", data=body, method="POST",
                                  headers={"Content-Type": "application/json", "X-Neo-Token": token})
     try:
@@ -47,8 +179,9 @@ def main() -> int:
         return 1
     status, by = out.get("status", "?"), out.get("by")
     task = f" task {out['task']}" if out.get("task") else ""
-    print(f"[{status}{task}{' from ' + by + chr(39) + 's chief of staff' if by else ''}]\n{out.get('text', '')}")
-    return 0 if status in ("answered", "working", "ok", "pending") else 3
+    print(f"[{status}{task}{' from ' + by + chr(39) + 's chief of staff' if by else ''}]")
+    show(str(out.get("text") or ""))
+    return 0 if status in ("answered", "working", "ok", "pending", "delivered") else 3
 
 
 if __name__ == "__main__":

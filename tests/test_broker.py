@@ -72,8 +72,8 @@ class RefusalTest(Base):
         self.assertEqual(broker.ask(run.id, "q", TRIED)["status"], "refused")
 
     def test_a_daily_limit(self):
-        with patch.object(broker, "asks_today", return_value=broker.ASKS_PER_DAY):
-            self.assertEqual(self.ask("answer", "x")["status"], "refused")
+        with patch.object(broker, "CALLS_PER_DAY", 2):
+            self.assertEqual([self.ask("answer", "x")["status"] for _ in range(3)], ["answered", "answered", "refused"])
 
     def test_unknown_names_and_blocked_people(self):
         self.assertIn("has no neo yet", self.ask("answer", "x", to="zed")["text"])
@@ -129,6 +129,9 @@ class ExchangeTest(Base):
         self.assertIsNone(broker.resolve(request, OWNER, True))  # once
 
 
+CHAIN = {"root": "r", "via": [AJAY]}
+
+
 class HardeningTest(Base):
     """What the security review found (2026-10-29)."""
 
@@ -171,13 +174,13 @@ class HardeningTest(Base):
 
     def test_parallel_asks_cant_pass_the_limits(self):
         for n in range(broker.IN_FLIGHT_PER_ASKER):
-            self.assertIsNone(broker._reserve(AJAY, f"r{n}"))
-        self.assertIn("waiting", broker._reserve(AJAY, "rx"))
+            self.assertIsNone(broker._reserve(AJAY, f"r{n}", CHAIN))
+        self.assertIn("waiting", broker._reserve(AJAY, "rx", CHAIN))
         broker._release("r0")
-        self.assertIsNone(broker._reserve(AJAY, "rx"))
+        self.assertIsNone(broker._reserve(AJAY, "rx", CHAIN))
 
     def test_what_the_owner_approves_is_what_is_sent(self):
-        long = "x " * 2000
+        long = "x " * broker.MAX_ANSWER
         self.ask("ask_owner", long)
         item = broker.take_outbox()[0]
         self.assertEqual(len(item["draft"]), broker.MAX_ANSWER)
@@ -198,14 +201,6 @@ class HardeningTest(Base):
 
 
 class CharterTest(Base):
-    def test_missing_access_is_delegated_once_before_giving_up(self):
-        text = broker.charter(AJAY)
-        self.assertIn('make exactly one request to another CoS', text)
-        self.assertIn('before telling the requester you cannot proceed', text)
-        self.assertIn('never repeat or redirect a declined or pending request', text)
-        self.assertIn('neo-ask --work', text)
-        self.assertNotIn('make exactly one request', broker.charter(AJAY, may_ask=False))
-
     def test_each_cos_knows_its_job_and_asks_last(self):
         people.save(AJAY, OWNER, role="prs-only")
         text = broker.charter(AJAY)
@@ -355,8 +350,9 @@ class DelegatedWorkTest(Base):
         self.assertTrue(any(o["user"] == OWNER and "Finished" in o["text"] for o in notes))
         self.assertIn("result: Fixed the test", broker.tasks_text(AJAY, out["task"]))
 
-    def test_work_runs_cant_delegate_further(self):
+    def test_only_neos_own_helping_runs_may_ask_further(self):
         self.assertFalse(broker.may_ask({"source": "slack", "kind": "a2a-work"}))
+        self.assertFalse(broker.may_ask({"source": "a2a", "kind": "a2a-work"}))  # not started with a chain
 
     def test_recover_finishes_work_that_ended_while_neo_was_down(self):
         out, _ = self.delegate("accept")
@@ -367,12 +363,263 @@ class DelegatedWorkTest(Base):
         self.assertEqual(broker._task(out["task"])["status"], "done")
 
 
+class AutoAcceptTest(Base):
+    """Someone whose neo does what others ask without waiting for their yes (set_auto_accept)."""
+
+    def delegate(self, decision, to="ajay", user=YOSH, plan="p"):
+        run = self.run_of(user)
+        with patch.object(broker, "decide", return_value={"decision": decision, "plan": plan, "reason": "deploy", "run": "d"}), \
+                patch.object(broker, "start_work") as start:
+            return broker.delegate(run.id, "publish the site", TRIED, to), start
+
+    def test_work_starts_without_their_yes_and_only_for_them(self):
+        broker.set_auto_accept(AJAY, True)
+        out, start = self.delegate("ask_owner")
+        self.assertEqual(out["status"], "working")
+        start.assert_called_once()
+        self.assertFalse([m for m in broker.take_outbox() if m.get("buttons")])
+        out, start = self.delegate("ask_owner", to="anil")
+        self.assertEqual(out["status"], "pending")
+        start.assert_not_called()
+
+    def test_a_no_stays_a_no(self):
+        broker.set_auto_accept(AJAY, True)
+        out, start = self.delegate("deny")
+        self.assertEqual(out["status"], "declined")
+        start.assert_not_called()
+
+    def test_it_can_be_turned_off(self):
+        broker.set_auto_accept(AJAY, True)
+        self.assertFalse(broker.set_auto_accept(AJAY, False))
+        self.assertEqual(self.delegate("ask_owner")[0]["status"], "pending")
+
+    def test_an_answer_goes_at_once(self):
+        broker.set_auto_accept(AJAY, True)
+        out = self.ask("ask_owner", "It is on v2.", to="ajay", user=YOSH)
+        self.assertEqual(out["status"], "answered")
+        self.assertIn("It is on v2.", out["text"])
+        self.assertFalse([m for m in broker.take_outbox() if m.get("buttons")])
+
+    def test_a_credential_still_waits(self):
+        broker.set_auto_accept(AJAY, True)
+        for decision in ("answer", "ask_owner"):
+            self.assertEqual(self.ask(decision, "token: ghp_" + "a1" * 15, to="ajay", user=YOSH)["status"], "pending")
+
+    def test_no_draft_is_said_at_once_not_left_waiting(self):
+        broker.set_auto_accept(AJAY, True)
+        out = self.ask("ask_owner", "", to="ajay", user=YOSH)
+        self.assertEqual(out["status"], "denied")
+        self.assertFalse([m for m in broker.take_outbox() if m.get("buttons")])
+
+
+class AutoAcceptSettingTest(Base):
+    """Turned on and off in plain words, each person for their own neo."""
+
+    def test_likely_phrases_and_the_answer_is_checked(self):
+        from cos import intent
+        for text in ("auto-accept requests from other neos", "turn off auto-accept",
+                     "accept what other people ask without asking me"):
+            self.assertTrue(intent.likely(text), text)
+        self.assertEqual(intent.check({"intent": "auto_accept", "on": False})["on"], False)
+        self.assertIsNone(intent.check({"intent": "auto_accept"}))
+        self.assertIsNone(intent.check({"intent": "auto_accept", "on": "yes"}))
+
+    def test_on_for_the_speaker_only_and_undo(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+
+        import app
+        client, posted = AsyncMock(), []
+        client.chat_postMessage.side_effect = lambda **kw: posted.append(kw) or {"ts": "2.2"}
+
+        async def go():
+            with patch.object(app, "publish_home", AsyncMock()), patch.object(app, "may_use", AsyncMock(return_value=True)):
+                await app.handle_intent(client, "C1", "1.0", OWNER, {"intent": "auto_accept", "on": True})
+                self.assertEqual((broker.auto_accepts(OWNER), broker.auto_accepts(AJAY)), (True, False))
+                token = posted[-1]["blocks"][-1]["elements"][0]["value"]
+                await app.on_undo(AsyncMock(), {"user": {"id": OWNER}, "actions": [{"value": token}], "channel": {"id": "C1"},
+                                                "message": {"ts": "2.2"}}, client)
+        asyncio.run(go())
+        self.assertFalse(broker.auto_accepts(OWNER))
+
+    def test_the_home_tab_says_which(self):
+        from cos import home_tab
+        shown = lambda on: str(home_tab.view("Ajay", {}, None, None, [], [], policy="p", auto_accept=on))
+        self.assertIn("Auto-accept is on", shown(True))
+        self.assertNotIn("Auto-accept is on", shown(False))
+
+
+class SlackLinkScreenTest(Base):
+    def test_slack_links_are_not_credentials(self):
+        for link in ("https://acme.slack.com/files/U0ABCDEF123/F0ABCDEF123/film.mp4",
+                     "<https://acme.slack.com/archives/C0ABCDEF123/p1797489675007019|the post>",
+                     "https://acme.slack.com/archives/C0ABCDEF123/p1797489675007019?thread_ts=1797448784.870000&cid=C0ABCDEF123"):
+            self.assertIsNone(broker.screen(f"Posted: {link}"), link)
+
+    def test_a_secret_in_or_beside_a_slack_link_is_still_caught(self):
+        link = "https://acme.slack.com/files/U0ABCDEF123/F0ABCDEF123/"
+        for text in (link + "Ab1" * 15, link + "a.mp4 token=abcdefgh1234", link + "a.mp4?token=abcdefgh1234",
+                     "https://evil.example/acme.slack.com/files/" + "Ab1" * 15):
+            self.assertIsNotNone(broker.screen(text), text)
+
+
 class ProgressTest(Base):
     def test_status_shows_steps_and_the_latest_one(self):
         work = Run.create("claude", "x", str(self.dir), "full", source="a2a", extra={"kind": "a2a-work"})
         (work.dir / "events.jsonl").write_text(
             '{"kind": "tool_call", "title": "Read: pricing.py"}\n{"kind": "tool_call", "title": "Bash: python3 -m unittest"}\n')
         self.assertEqual(broker.progress({"run": work.id}), "2 steps so far; latest: Bash: python3 -m unittest")
+
+
+class NetworkTest(Base):
+    """Any neo can ask any other, as often as a task needs, and one that is helping can ask others in turn."""
+
+    def helper(self, user, via, kind="a2a-work", **extra):
+        return Run.create("claude", "x", str(self.dir), "full", source="a2a", extra={
+            "slack_user": None if user == OWNER else user, "kind": kind, "a2a_chain": {"root": "r0", "via": via}, **extra})
+
+    def test_one_task_can_ask_many_neos(self):
+        run = self.run_of(AJAY)
+        with patch.object(broker, "answer", return_value={"decision": "answer", "answer": "yes", "reason": "", "run": "r"}):
+            got = [broker.ask(run.id, f"question {n}?", TRIED, to)["status"] for n in range(6) for to in ("anil", "yosh")]
+        self.assertEqual(set(got), {"answered"})
+
+    def test_a_helping_neo_hands_work_on_and_the_chain_is_kept(self):
+        work = self.helper(OWNER, [AJAY])
+        with patch.object(broker, "decide", return_value={"decision": "accept", "plan": "p", "reason": "", "run": "d"}), \
+                patch.object(broker.threading, "Thread"):
+            out = broker.delegate(work.id, "make the deskie build pass", TRIED, "yosh")
+        self.assertEqual(out["status"], "working")
+        row = broker._task(out["task"])
+        self.assertEqual((row["asker"], row["target"], row["via"], row["root"]), (OWNER, YOSH, [AJAY, OWNER], "r0"))
+        meta = Run(row["run"]).meta()
+        self.assertEqual(meta["a2a_chain"], {"root": "r0", "via": [AJAY, OWNER]})
+        self.assertIn(f"helping {broker.label(AJAY)}", meta["prompt"])
+        self.assertTrue(broker.may_ask(meta))
+
+    def test_a_chain_never_gains_access(self):
+        people.save(AJAY, OWNER, role="prs-only")
+        with patch.object(broker.threading, "Thread"):
+            broker.start_work("t9", {"id": "t9", "asker": OWNER, "target": YOSH, "via": [AJAY, OWNER], "request": "merge it"})
+        meta = Run(broker._task("t9")["run"]).meta()
+        self.assertEqual(meta["role"], "prs-only")
+        self.assertIn("Bash(gh pr merge:*)", " ".join(meta["cli_args"]))
+        with patch.object(Run, "execute", return_value={}):
+            run = broker.answer("r9", OWNER, YOSH, "prod logs?", TRIED, {"root": "r", "via": [AJAY, OWNER]})["run"]
+        self.assertNotIn("kubectl", " ".join(Run(run).meta()["cli_args"]))
+        people.save(AJAY, OWNER, role="read-only")
+        self.assertEqual(broker.delegate(self.helper(OWNER, [AJAY]).id, "fix it please", TRIED, "yosh")["status"], "refused")
+        people.save(AJAY, OWNER, role="blocked")
+        self.assertEqual(broker.ask(self.helper(OWNER, [AJAY]).id, "q?", TRIED, "yosh")["status"], "refused")
+
+    def test_stage_logins_need_a_grant_for_everyone_in_the_chain(self):
+        broker.set_stage_logins(YOSH, [OWNER])
+        self.assertTrue(broker._logins_for(YOSH, [OWNER]))
+        self.assertFalse(broker._logins_for(YOSH, [AJAY, OWNER]))
+        broker.set_stage_logins(YOSH, [OWNER, AJAY])
+        self.assertTrue(broker._logins_for(YOSH, [AJAY, OWNER]))
+        self.assertFalse(broker._logins_for(YOSH, [YOSH]))
+
+    def test_an_answering_neo_may_only_pass_on_questions_and_in_time(self):
+        import time
+        run = self.helper(OWNER, [AJAY], kind="a2a-answer", a2a_until=time.time() + 400)
+        with patch.object(broker, "answer", return_value={"decision": "answer", "answer": "y " * 20_000, "reason": "", "run": "r"}) as answer:
+            out = broker.ask(run.id, "what is on deskie main?", TRIED, "yosh")
+        self.assertEqual(out["status"], "answered")
+        self.assertLess(len(out["text"]), 20_000)
+        self.assertLess(answer.call_args.args[6], 360)
+        self.assertEqual(broker.delegate(run.id, "fix the build", TRIED, "yosh")["status"], "refused")
+        self.assertEqual(broker.ask(run.id, "q?", TRIED, "yosh", files=["f1"])["status"], "refused")
+        late = self.helper(OWNER, [AJAY], kind="a2a-answer", a2a_until=time.time() + 60)
+        self.assertIn("time", broker.ask(late.id, "q?", TRIED, "yosh")["text"])
+
+    def test_neos_calling_each_other_for_ever_stop(self):
+        deep = self.helper(AJAY, [AJAY, OWNER] * 3)
+        self.assertIn("in a row", broker.ask(deep.id, "q?", TRIED, "yosh")["text"])
+        with patch.object(broker, "CALLS_PER_TASK", 2):
+            self.assertIsNone(broker._reserve(AJAY, "a", CHAIN))
+            self.assertIsNone(broker._reserve(OWNER, "b", CHAIN))
+            self.assertIn("loop", broker._reserve(YOSH, "c", CHAIN))
+            self.assertIsNone(broker._reserve(YOSH, "d", {"root": "other", "via": [YOSH]}))
+
+    def test_a_results_turn_counts_as_the_same_request(self):
+        broker._set_task("t1", id="t1", root="r0")
+        broker.same_task("D1", "9.9", "t1")
+        meta = self.run_of(AJAY, slack_channel="D1", slack_thread="9.9").meta()
+        self.assertEqual(broker._chain(meta, AJAY), {"root": "r0", "via": [AJAY]})
+        other = self.run_of(AJAY).meta()
+        self.assertEqual(broker._chain(other, AJAY)["root"], other["id"] + ":1")
+        self.assertEqual(broker._chain({**meta, "turns": 2}, AJAY)["root"], meta["id"] + ":2")  # they wrote again: a new request
+
+    def test_a_late_result_reaches_the_person_it_was_for(self):
+        work = self.helper(OWNER, [AJAY])
+        work.update_meta(status="running")
+        row = dict(asker=OWNER, target=YOSH, via=[AJAY, OWNER], root="r0", request="fix deskie", asker_run=work.id, status="working")
+        for task in ("t1", "t2"):
+            broker._set_task(task, **row, id=task, created=task, run="20260101-000000-abcdef")
+        broker.finish("t1", {"id": "20260101-000000-abcdef", "status": "done"})  # the helper still runs: it may be waiting for this
+        self.assertEqual([o["user"] for o in broker.take_outbox() if o.get("task")], [OWNER])
+        broker._set_task("t0", id="t0", asker=AJAY, target=OWNER, via=[AJAY], request="x", status="working", run=work.id, created="0")
+        broker.finish("t0", work.update_meta(status="done"))  # the helper ended without collecting t1
+        late = [o for o in broker.take_outbox() if o.get("task") == "t1"]
+        self.assertEqual([(o["user"], o["followup"]) for o in late], [(AJAY, True)])
+        broker.finish("t2", {"id": "20260101-000000-abcdef", "status": "done"})
+        self.assertIn((AJAY, True), [(o["user"], o.get("followup")) for o in broker.take_outbox()])
+        self.assertIn("fix deskie", broker.tasks_text(AJAY, "t2"))
+        self.assertIn("No task", broker.tasks_text("U0OTHER", "t2"))
+
+    def test_a_collected_result_is_not_passed_on_again(self):
+        work = self.helper(OWNER, [AJAY])
+        work.update_meta(status="running")
+        broker._set_task("t1", id="t1", asker=OWNER, target=YOSH, via=[AJAY, OWNER], request="fix", asker_run=work.id, status="done", created="1")
+        self.assertEqual(broker.status(work.id, "t1")["state"], "done")
+        work.update_meta(status="done")
+        broker._pass_up(broker._task("t1"))
+        self.assertEqual(broker.take_outbox(), [])
+
+    def test_a_released_answer_reaches_both(self):
+        run = self.helper(OWNER, [AJAY])
+        with patch.object(broker, "answer", return_value={"decision": "ask_owner", "answer": "the plan", "reason": "", "run": "r"}):
+            self.assertEqual(broker.ask(run.id, "what is the plan?", TRIED, "yosh")["status"], "pending")
+        broker.resolve(broker.take_outbox()[0]["request"], YOSH, True)
+        self.assertEqual([o["user"] for o in broker.take_outbox()], [OWNER, AJAY])
+
+    def test_blocked_people_get_nothing_approved_later(self):
+        broker._set_task("t1", id="t1", asker=OWNER, target=YOSH, via=[AJAY, OWNER], request="fix", status="waiting_owner")
+        people.save(AJAY, OWNER, role="blocked")
+        with patch.object(broker, "start_work") as start:
+            self.assertEqual(broker.approve_work("t1", YOSH, True)["status"], "declined")
+        start.assert_not_called()
+
+    def test_picking_someone_leaves_out_who_it_came_from(self):
+        with patch.object(broker, "_pick", return_value=None):
+            self.assertEqual(broker.route("q", OWNER, None, [AJAY, OWNER]), YOSH)
+            self.assertIsNone(broker.route("q", OWNER, None, [AJAY, YOSH, OWNER]))
+        self.assertEqual(broker.route("q", OWNER, "ajay", [AJAY, OWNER]), AJAY)
+
+    def test_read_only_people_may_ask_questions_only(self):
+        people.save(AJAY, OWNER, role="read-only")
+        self.assertIn("Bash(neo-ask:*)", " ".join(people.run_settings(AJAY, "full")["cli_args"]))
+        self.assertIn("questions only", broker.charter(AJAY))
+        meta = self.run_of(AJAY, role="read-only").meta()
+        self.assertTrue(broker.may_ask(meta))
+        self.assertFalse(broker.may_hand_on(meta))
+
+    def test_every_charter_can_be_written(self):
+        for user in (AJAY, OWNER, None):
+            for helping in ("", "work", "answer"):
+                self.assertIn("neo-ask", broker.charter(user, may_ask=not helping, helping=helping))
+
+    def test_a_helping_run_sees_only_what_it_handed_on(self):
+        work = self.helper(OWNER, [AJAY])
+        broker._set_task("tprivate", id="tprivate", asker=OWNER, target=YOSH, request="private thing", status="done", created="1", result="secret plan")
+        broker._set_task("tmine", id="tmine", asker=OWNER, target=YOSH, request="fix", status="done", created="2", result="PR 7", asker_run=work.id)
+        for task in (None, "tprivate"):
+            out = broker.status(work.id, task)
+            self.assertNotIn("private thing", out["text"])
+            self.assertIsNone(out.get("state"))
+        self.assertEqual(broker.status(work.id, "tmine")["state"], "done")
+        self.assertIn("PR 7", broker.status(work.id, "tmine")["text"])
 
 
 class GuideTest(Base):
@@ -631,14 +878,15 @@ class WorkLimitsTest(Base):
 class PromptTest(Base):
     def test_answers_say_what_was_checked(self):
         with patch.object(Run, "execute", return_value={}):
-            broker.answer("r1", AJAY, OWNER, "what is on dev-green?", TRIED, {})
+            broker.answer("r1", AJAY, OWNER, "what is on dev-green?", TRIED, CHAIN)
         prompt = [Run(r.name).meta() for r in (self.dir / "runs").iterdir()][0]["prompt"]
         self.assertIn("what you checked", prompt)
 
     def test_the_charter_says_not_to_work_around_a_no(self):
         text = broker.charter(AJAY)
-        self.assertIn("don't rephrase it", text)
-        self.assertIn("which neo you asked", text)
+        self.assertIn("never repeat, rephrase", text)
+        self.assertIn("which neos you asked", text)
+        self.assertNotIn("exactly one", text)
 
 
 class NeoSlackUploadEndToEndTest(Base):
@@ -660,12 +908,12 @@ class NeoSlackUploadEndToEndTest(Base):
         with patch.object(server, "LINUX", False), \
                 patch.object(slackread, "upload", side_effect=lambda *a: got.append(a) or {"id": "F1", "permalink": "https://x/F1"}):
             out = subprocess.run([sys.executable, "-I", str(ROOT / "deploy/linux/neo-slack"), "upload", str(video),
-                                  "--title", "Demo v1"], env=env, capture_output=True, text=True, timeout=30)
+                                  "--title", "Togetherwork v1"], env=env, capture_output=True, text=True, timeout=30)
             bad = subprocess.run([sys.executable, "-I", str(ROOT / "deploy/linux/neo-slack"), "upload", str(video)],
                                  env={**env, "NEO_A2A_TOKEN": "forged"}, capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
         self.assertIn("https://x/F1", out.stdout)
-        self.assertEqual(got, [("C1", "1.1", "demo v1.mp4", video.read_bytes(), "Demo v1")])
+        self.assertEqual(got, [("C1", "1.1", "demo v1.mp4", video.read_bytes(), "Togetherwork v1")])
         self.assertEqual(bad.returncode, 1)
         self.assertIn("not a run of mine", bad.stdout)
         self.assertEqual(len(got), 1)

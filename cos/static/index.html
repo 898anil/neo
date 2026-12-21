@@ -1481,6 +1481,31 @@ function historyDays(runs) {
   }
   return groups.map(([label, rs]) => [h("h2", { class: "section" }, label), h("div", { class: "list" }, rs.map(runRow))]);
 }
+// The overview carries the newest runs; "Show older" pages back through GET /api/runs?before=.
+let olderRuns = [], olderCursor, olderBusy = false;
+const listedRun = (r) => (r.runtime || "headless") === "headless" || r.status !== "closed";
+function historyRuns(o) {
+  const seen = new Set(o.runs.map((r) => r.id));
+  return [...o.runs, ...olderRuns.filter((r) => !seen.has(r.id) && listedRun(r))].sort((a, b) => (a.id < b.id ? 1 : -1));
+}
+async function showOlder(o) {
+  if (olderBusy) return;
+  const settled = o.runs.filter((r) => r.status !== "running").map((r) => r.id).sort();
+  const before = olderCursor === undefined ? settled[0] : olderCursor;
+  if (!before) { olderCursor = null; paintedSig = ""; return renderRuns(o); }
+  olderBusy = true; paintedSig = ""; renderRuns(o);
+  try {
+    const page = await api(`/api/runs?limit=50&before=${enc(before)}`);
+    olderRuns = olderRuns.concat(page.runs);
+    olderCursor = page.next_before;
+  } catch (err) { toast(err.message); }
+  olderBusy = false; paintedSig = ""; renderRuns(o);
+}
+function olderButton(o) {
+  if (olderCursor === null) return h("p", { class: "empty" }, "That's everything.");
+  return h("div", { class: "stack", style: "margin-top:12px" },
+    h("button", { class: "btn quiet", disabled: olderBusy, onclick: () => showOlder(o) }, olderBusy ? "Loading…" : "Show older"));
+}
 function renderRuns(o) {
   const results = searchQ && searchData ? searchData.results : null;
   const page = h("div", { class: "wrap" },
@@ -1492,10 +1517,11 @@ function renderRuns(o) {
       searchData.searched < searchData.total ? h("p", { class: "empty" }, `Searched the ${searchData.searched} most recent of ${searchData.total} sessions.`) : null,
     ] : [
       segControl(HISTORY_FILTERS, () => historyFilter, (v) => { historyFilter = v; try { localStorage.setItem("historyFilter", v); } catch (e) {} paintedSig = ""; renderRuns(o); }),
-      historyDays(o.runs.filter(HISTORY_MATCH[historyFilter])),
+      historyDays(historyRuns(o).filter(HISTORY_MATCH[historyFilter])),
+      olderButton(o),
     ],
   );
-  paint(page, "runs:" + historyFilter + viewSig(o) + JSON.stringify(usageData) + searchQ + searchBusy + JSON.stringify(searchData && searchData.results.map((x) => x.path)));
+  paint(page, "runs:" + historyFilter + olderRuns.length + String(olderCursor) + olderBusy + viewSig(o) + JSON.stringify(usageData) + searchQ + searchBusy + JSON.stringify(searchData && searchData.results.map((x) => x.path)));
 }
 
 // What a tab screen shows, as text. Polls repaint only when this changes, so nothing blinks,

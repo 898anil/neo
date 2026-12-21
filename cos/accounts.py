@@ -211,7 +211,7 @@ def spec(meta: dict, argv: list[str], env: dict, files: dict) -> dict:
     the run's own variables pass (never the bot's Slack tokens), plus names in NEO_ACCOUNT_ENV.
     meta "lend" False: nothing of the owner's is lent (a personal brief must read the person's own
     mail and calendar, or nothing)."""
-    from . import code_mirror
+    from . import a2a_files, code_mirror
 
     lend = meta.get("lend", True)  # True, False, or "claude": the model only (a CoS answering someone else)
     extra = [k.strip() for k in os.environ.get("NEO_ACCOUNT_ENV", "").split(",") if k.strip()] if lend is True else []
@@ -219,6 +219,8 @@ def spec(meta: dict, argv: list[str], env: dict, files: dict) -> dict:
     if lend == "claude":
         shared = {"claude_token": shared.get("claude_token", ""), "gh_token": "", "openai_key": ""}
     own_tokens = _own_tokens(meta) if lend != "claude" else {}
+    from . import tokens as _tokens
+    own_tokens.update(_tokens.owner_env(meta))
     if lend is True and meta.get("account") and meta.get("role") != "blocked":
         from . import people, tokens
         owner_tokens = tokens.env_for(people.owner_id())
@@ -239,6 +241,8 @@ def spec(meta: dict, argv: list[str], env: dict, files: dict) -> dict:
         at = argv.index("--") if "--" in argv else len(argv)
         argv[at:at] = ["--mcp-config", json.dumps(config)]
     return {"argv": argv, "cwd": meta["cwd"], "files": files,
+            # what another person's neo sent with its request (neo-ask --file)
+            "shared_files": a2a_files.payload(meta.get("a2a_files")),
             "env": {k: env[k] for k in (*ENV_FOR_RUNS, *extra) if env.get(k)},
             "shared": shared,
             # the person's own tool tokens (cos/tokens.py), never to a run answering someone else

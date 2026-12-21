@@ -131,6 +131,32 @@ def _merge_repeats(rows: list[dict]) -> list[dict]:
     return out
 
 
+def _merge_shared_prs(rows: list[dict]) -> list[dict]:
+    """Stalled follow-ups waiting on the same PR are one ask that says how many it is for: several alerts
+    whose fix is one PR asked the same thing once per alert."""
+    groups: dict = {}
+    order: list = []
+    for d in rows:
+        pr = d.get("pr_href") if d.get("stalled") and d.get("kind") == "loop" else None
+        if not pr:
+            order.append([d])
+            continue
+        if pr not in groups:
+            groups[pr] = [d]
+            order.append(groups[pr])
+        else:
+            groups[pr].append(d)
+    out = []
+    for group in order:
+        lead = group[0]
+        if len(group) > 1:
+            what = "alerts" if all((g.get("loop") or {}).get("kind") == "alert" for g in group) else "follow-ups"
+            lead = {**lead, "question": f"{lead['question']} · for {len(group)} {what}", "shared": len(group),
+                    "loop_ids": [i for g in group for i in g.get("loop_ids") or []]}
+        out.append(lead)
+    return out
+
+
 def _run_time(t: dict) -> float:
     return float(t.get("_mtime") or fleet._iso_ts(t.get("updated_at")) or 0)
 
@@ -345,7 +371,7 @@ def build(overview: dict, loops_rows: list[dict], cards_by_key: dict, since: flo
     # An agent or person asking you comes before an alert that stalled (those pile up over days and would
     # bury a fresh question); then waiting on someone it is, then the ones neo can do on a tap, then the longest waiting.
     decide.sort(key=lambda d: (bool(d.get("stalled")), not d.get("urgent"), not d.get("do_it"), -d["age"]))
-    decide = _group_topics(decide)
+    decide = _group_topics(_merge_shared_prs(decide))
     unfinished.sort(key=lambda u: -(u.get("at") or 0))
     others = _group_topics(sorted(others, key=lambda o: -(o.get("at") or 0)))
     moved.sort(key=lambda m: -m["at"])

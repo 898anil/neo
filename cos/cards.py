@@ -38,6 +38,10 @@ CARD_SCHEMA = {
     "required": ["did", "result", "needs_you", "ask_kind", "recommend", "do_it", "topic", "risk", "next", "flags"],
     "properties": {
         "did": {"type": "string", "description": "What was done, one or two lines, concrete (files, PRs, commands)."},
+        "headline": {"type": "string", "description": "The goal in at most 6 words, said as the outcome the owner "
+                     "gets (e.g. 'Let v2.724.1 ship'). Empty if nothing is needed from the owner."},
+        "do_label": {"type": "string", "description": "The verb on the button that accepts the recommendation, at "
+                     "most 3 words (e.g. 'Move marker'). Empty if do_it is empty."},
         "result": {"type": "string", "enum": RESULTS},
         "needs_you": {"type": "string", "description": "The one decision or answer needed from you, as a question. Empty if none."},
         "ask_kind": {"type": "string", "enum": ASK_KINDS,
@@ -189,8 +193,8 @@ def pending(overview: dict) -> list[dict]:
         key = fleet._seen_key(row)
         if (cards.get(key) or {}).get("source_mtime", -1) < row["last_active"]:
             out.append({"key": key, "kind": "agent", "engine": row["engine"], "session_id": row.get("session_id"),
-                        "cwd": row.get("cwd", ""), "title": row.get("title") or row.get("name") or key,
-                        "mtime": row["last_active"]})
+                        "cwd": row.get("cwd", ""), "run_id": row.get("run_id"),
+                        "title": row.get("title") or row.get("name") or key, "mtime": row["last_active"]})
     return sorted(out, key=lambda t: -t["mtime"])
 
 
@@ -207,7 +211,7 @@ def load_events(target: dict) -> list[dict]:
             except ValueError:
                 continue
         return events
-    path = fleet._transcript_for(target["engine"], target.get("session_id"), target.get("cwd", ""))
+    path = fleet.agent_transcript(target)
     return fleet.transcript_events(target["engine"], Path(path)) if path and Path(path).exists() else []
 
 

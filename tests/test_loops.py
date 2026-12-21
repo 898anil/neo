@@ -168,6 +168,35 @@ class LoopsTest(unittest.TestCase):
             self.assertIsNone(self.loops.start_check())
 
 
+    def test_a_long_list_is_checked_in_turns_that_fit_a_prompt(self):
+        from cos import runner
+        loops = self.loops
+        for i in range(604):
+            loops.open_loop("alert", f"slack:C1:{i}", f"[PROD][FIRING] alert {i} " + "x" * 190,
+                            {"source": "https://slack.example/" + "p" * 250}, now=T0 + i)
+        seen, prompts = [], []
+
+        class Failing:  # every check fails: the next one must still move on
+            def __init__(self, ids): self.ids = ids
+            def execute(self): raise RuntimeError("no")
+            def append_event(self, *a): pass
+            def update_meta(self, **k): pass
+            def meta(self): return {"id": "r", "loop_ids": self.ids}
+
+        def create(engine, prompt, *a, extra=None, **k):
+            prompts.append(prompt)
+            seen.append(extra["loop_ids"])
+            return Failing(extra["loop_ids"])
+        with patch.object(loops, "claude_available", return_value=(True, "")), patch.object(loops, "check_running", return_value=False), \
+                patch.object(loops.Run, "create", side_effect=create), patch.object(loops, "finish_check", return_value=[]):
+            while len(seen) < 20 and len({i for s in seen for i in s}) < 604:
+                self.assertIsNotNone(loops.start_check())
+        self.assertLess(max(map(len, prompts)), runner.MAX_PROMPT)
+        self.assertEqual(len({i for s in seen for i in s}), 604)
+        self.assertEqual(len([i for s in seen for i in s][:604]), len(set([i for s in seen for i in s][:604])))  # nobody twice first
+        self.assertEqual(seen[0][0], loops._id("slack:C1:603"))  # the newest alert is looked at first
+        self.assertIn('"id":"' + seen[0][0], prompts[0])
+
     def test_repeat_regression_report_does_not_reset_the_clock(self):
         l = self.loops.open_loop("alert", "k", "t", {}, now=T0)
         self.up(l["id"], "deployed", T0)

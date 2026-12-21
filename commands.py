@@ -45,6 +45,8 @@ HELP = (
     "for everyone working in that repo / `@neo remember for team: <rule>` (owner) everyone's runs; `@neo memory` show yours\n"
     "`@neo settings` your settings; `@neo set my style bullets, short` / `set my repos backie, deskie` / "
     "`set my channels eng` / `set my engine codex` / `set my model <id>` change one (no value clears it)\n"
+    "The owner can say any of these about someone else's neo, or everyone's: \"turn on auto-accept for Kim\", "
+    "\"everyone's digest at 19:00\", \"make Kim read-only\", \"show Kim's neo settings\"\n"
     "`@neo login claude` / `@neo login codex` sign your own workspace in to your own account (I DM you the link); "
     "`@neo logins` which ones you're signed in to; `@neo logout claude`\n"
     "`@neo set my brief 08:30` / `set my digest 19:00` your own morning brief and evening digest by DM "

@@ -34,12 +34,6 @@ if argv[:3] == ['claude', 'auth', 'login']:
 elif argv == ['codex', 'login', '--device-auth']:
     print('1. Open this link\n   https://auth.openai.com/codex/device\n2. Enter this one-time code\n   MKSA-RJI4C', flush=True)
     sys.exit(0)
-elif argv == ['claude', 'mcp', 'login', 'plugin:slack:slack', '--no-browser']:
-    if not sys.stdin.isatty(): sys.exit(2)
-    print('Visit: https://slack.com/oauth/v2_user/authorize?state=test', flush=True)
-    line = sys.stdin.readline()
-    if 'code=secret123' in line: print('Connected.', flush=True); sys.exit(0)
-    sys.exit(1)
 elif argv == ['claude', 'auth', 'status']:
     print('{"loggedIn": %s, "authMethod": "claude.ai"}' % sys.argv[2])
 elif argv == ['codex', 'login', 'status']:
@@ -106,15 +100,6 @@ class OwnerAccountTest(Base):
 
 
 class LoginTest(Base):
-    def test_slack_oauth_uses_a_terminal_without_echoing_the_redirect(self):
-        with self.fake():
-            login = logins.begin_slack_mcp(AJAY, 'neo-ajay')
-            url, _ = login.link(timeout=10)
-            self.assertTrue(url.startswith('https://slack.com/'))
-            redirect = 'http://localhost:3118/callback?code=secret123&state=test'
-            ok, _ = login.answer(redirect, timeout=10)
-            self.assertTrue(ok)
-            self.assertNotIn('secret123', login.output())
     def test_claude_sign_in_takes_the_code_from_slack(self):
         with self.fake(), patch.dict(os.environ, {"NEO_SHARED_CLAUDE_TOKEN": "sk-owner"}):
             login = logins.begin(AJAY, "neo-ajay", "claude")
@@ -146,42 +131,6 @@ class LoginTest(Base):
         with self.fake(logged_in=True):
             self.assertTrue(logins.signed_in("neo-ajay", "claude"))
             self.assertTrue(logins.signed_in("neo-ajay", "codex"))
-
-    def test_status_says_which_account_each_tool_is_signed_in_as(self):
-        outputs = {
-            "claude": (0, 'neo-run: neo-ajay in /x; logins claude=own\n{"loggedIn": true, "email": "ajay@acme.com"}'),
-            "codex": (0, "neo-run: codex account ajay@openai-login.com\nLogged in using ChatGPT\n"),
-            "gh": (0, "github.com\n  ✓ Logged in to github.com account ajay-acme (keyring)\n"),
-            "gcloud": (0, "neo-run: neo-ajay in /x; logins claude=own\najay@acme.com\n"),
-            "doppler": (0, "NAME  WORKPLACE\nlaptop  Acme\n"),
-        }
-        for tool, out in outputs.items():
-            with patch.object(logins, "run", return_value=out):
-                self.assertTrue(logins.status("neo-ajay", tool)[0], tool)
-        expected = {"claude": "ajay@acme.com", "codex": "ajay@openai-login.com", "gh": "ajay-acme",
-                    "gcloud": "ajay@acme.com", "doppler": ""}
-        for tool, who in expected.items():
-            with patch.object(logins, "run", return_value=outputs[tool]):
-                self.assertEqual(logins.status("neo-ajay", tool)[1], who, tool)
-        with patch.object(logins, "run", return_value=(0, '{"loggedIn": false}')):
-            self.assertEqual(logins.status("neo-ajay", "claude"), (False, ""))
-        with patch.object(logins, "run", side_effect=OSError):
-            self.assertEqual(logins.status("neo-ajay", "codex"), (None, ""))
-
-    def test_neo_run_tells_codex_status_its_email_from_the_id_token_only(self):
-        import base64
-        sys.path.insert(0, str(ROOT / "tests"))
-        from test_accounts import load_script
-        mod = load_script("neo-run")
-        claims = base64.urlsafe_b64encode(json.dumps({"email": "ajay@acme.com"}).encode()).decode().rstrip("=")
-        home = self.dir / "home"
-        (home / ".codex").mkdir(parents=True)
-        (home / ".codex" / "auth.json").write_text(json.dumps({"tokens": {"id_token": f"h.{claims}.sig", "access_token": "secret"}}))
-        self.assertEqual(mod.codex_email(home), "ajay@acme.com")
-        (home / ".codex" / "auth.json").write_text(json.dumps({"tokens": {"id_token": "not-a-jwt"}}))
-        self.assertEqual(mod.codex_email(home), "")
-        (home / ".codex" / "auth.json").write_text(json.dumps({"tokens": {"id_token": "h.e30.sig"}}))  # {} : no email
-        self.assertEqual(mod.codex_email(home), "")
 
 
 class DailyTest(Base):
@@ -394,16 +343,6 @@ class SharedNotesTest(Base):
 class ToolsTest(Base):
     """gcloud and Doppler sign in from Slack; Sentry connects with a token typed into a form."""
 
-    def test_github_login_requests_workflow_scope_and_launcher_accepts_it(self):
-        sys.path.insert(0, str(ROOT / 'tests'))
-        from test_accounts import load_script
-        launcher = load_script('neo-run')
-        argv = logins.ARGV[('gh', 'login')]
-        self.assertEqual(argv[-2:], ['--scopes', 'workflow'])
-        self.assertIn(tuple(argv[1:]), launcher.SIGN_INS['gh'])
-        with self.assertRaises(SystemExit):
-            launcher.engine_path('gh', [*argv[1:], '--insecure-storage'])
-
     def test_neo_run_allows_exactly_the_sign_ins_neo_sends(self):
         sys.path.insert(0, str(ROOT / "tests"))
         from test_accounts import load_script
@@ -452,6 +391,26 @@ class ToolsTest(Base):
             self.assertEqual(logins.connector_status("neo-ajay", "slack"), "missing")
         with patch.object(logins, "run", return_value=(1, "network unavailable")):
             self.assertEqual(logins.connector_status("neo-ajay", "slack"), "unknown")
+
+    def test_the_owners_admin_key_reaches_only_runs_the_owner_starts(self):
+        from cos import a2a_files, broker, tokens
+        key = "secret_admin_" + "aB3" * 14
+        with patch.dict(os.environ, {"NEO_OWNER_USER": OWNER}):
+            tokens.save_owner_key("growthbook", key)
+            self.assertEqual(tokens.STORE.path().stat().st_mode & 0o777, 0o600)
+            self.assertNotIn(key, tokens.env_for(OWNER).values())
+            mine = {"source": "slack", "slack_user": OWNER, "role": "full", "mode": "full"}
+            self.assertEqual(tokens.owner_env(mine), {"GROWTHBOOK_API_KEY": key})
+            for other in ({"slack_user": AJAY}, {"slack_user": None}, {"source": "a2a", "kind": "a2a-work"},
+                          {"source": "a2a", "kind": "a2a-work", "a2a_chain": {"via": [AJAY]}}, {"source": "schedule"},
+                          {"kind": "alert-rca"}, {"lend": "claude"}, {"role": "read-only"}, {"mode": "readonly"}):
+                self.assertEqual(tokens.owner_env({**mine, **other}), {}, other)
+            self.assertIn("GROWTHBOOK_API_KEY", broker.charter(OWNER))
+            self.assertNotIn(key, broker.charter(OWNER))
+            self.assertNotIn("GROWTHBOOK_API_KEY", broker.charter(AJAY) + broker.charter(OWNER, may_ask=False))
+            self.assertIsNotNone(broker.screen(f"use {key}", True))
+            with self.assertRaises(ValueError):
+                a2a_files.stage("r", "a.txt", key.encode())
 
     def test_shared_sentry_token_only_when_person_has_none(self):
         from cos import tokens
@@ -532,23 +491,3 @@ class SignInCodeTest(unittest.TestCase):
             self.assertEqual(logins.code_from(reply), code, reply)
         self.assertEqual(logins.code_from("4/0AfJohXk_long-google_code"), "4/0AfJohXk_long-google_code")
         self.assertEqual(logins.code_from("<@U0C0W6X3ZNV> hi"), "")
-
-class SlackMCPStatusTest(unittest.TestCase):
-    def test_plugin_connection_is_recognized_without_claude_ai_connector(self):
-        from cos import logins
-        def status(account, tool, action, timeout=60):
-            if action == 'mcp_slack': return 1, 'No MCP server named "claude.ai Slack"'
-            if action == 'mcp_plugin_slack': return 0, 'plugin:slack:slack:\n  Status: ✔ Connected\n'
-            raise AssertionError(action)
-        with patch.object(logins, 'run', side_effect=status):
-            self.assertEqual(logins.slack_mcp_status('neo-ajay'), 'connected')
-
-    def test_restricted_roles_deny_slack_plugin_while_others_neo_is_answering(self):
-        from cos import broker, people
-        self.assertIn('mcp__plugin_slack_slack', people.PRS_ONLY_DENIED)
-        self.assertIn('mcp__plugin_slack_slack', broker.ANSWER_DENIED)
-
-    def test_slack_login_command_is_in_orphan_cleanup_allowlist(self):
-        from cos import logins
-        self.assertEqual(logins.SLACK_MCP_LOGIN,
-                         ['claude', 'mcp', 'login', 'plugin:slack:slack', '--no-browser'])

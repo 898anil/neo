@@ -233,8 +233,11 @@ def validate_request(engine: str, prompt: str, cwd: str, mode: str, local: bool 
         return "prompt is required"
     if len(prompt) > MAX_PROMPT:
         return f"prompt is longer than {MAX_PROMPT} characters"
-    if not cwd or (local and not Path(cwd).expanduser().is_dir()):
-        return f"cwd is not a directory: {cwd}"
+    try:
+        if not cwd or (local and not Path(cwd).expanduser().is_dir()):
+            return f"cwd is not a directory: {cwd}"
+    except (OSError, RuntimeError):  # a closed home (is_dir() raises before Python 3.14), or ~nobody
+        return f"neo can't open this folder: {cwd}"
     return None
 
 
@@ -509,10 +512,7 @@ class Run:
                             continue
                         rtype = raw.get("type")
                         if rtype == "rate_limit_event":
-                            info = raw.get("rate_limit_info") or {}
-                            save_rate_limits(info)
-                            if self.meta().get("shared_claude_quota"):
-                                save_rate_limits(info, shared=True)
+                            save_rate_limits(raw.get("rate_limit_info") or {})
                         completed = completed or rtype in ("result", "turn.completed")
                         failed_turn = failed_turn or rtype == "turn.failed" or (rtype == "result" and raw.get("is_error"))
                         if rtype == "result" and raw.get("is_error"):
@@ -643,21 +643,20 @@ def pid_alive(pid: Optional[int]) -> bool:
     return True
 
 
-def save_rate_limits(info: dict, shared: bool = False) -> None:
+def save_rate_limits(info: dict) -> None:
     """Claude reports its usage windows (5-hour, weekly) in the stream; keep the latest."""
     windows = info.get("unifiedWindows") or {}
     record = {"at": now_iso(), "status": info.get("status"), "windows": {
         name: {"used": w.get("utilization"), "resets_at": w.get("resetsAt")} for name, w in windows.items() if isinstance(w, dict)}}
-    filename = "shared-claude-usage.json" if shared else "usage.json"
-    tmp = cos_home() / (filename + ".tmp")
+    tmp = cos_home() / "usage.json.tmp"
     try:
         tmp.write_text(json.dumps(record))
-        tmp.replace(cos_home() / filename)
+        tmp.replace(cos_home() / "usage.json")
     except OSError:
         pass
 
 
-def claude_available(now: Optional[float] = None, shared: bool = False) -> tuple[bool, Optional[int]]:
+def claude_available(now: Optional[float] = None) -> tuple[bool, Optional[int]]:
     """Whether the latest Claude quota event permits another scheduled attempt.
 
     A missing or malformed record never blocks work.  The record is only a backoff
@@ -665,8 +664,7 @@ def claude_available(now: Optional[float] = None, shared: bool = False) -> tuple
     must have reset before a scheduler should submit again.
     """
     try:
-        filename = "shared-claude-usage.json" if shared else "usage.json"
-        record = json.loads((cos_home() / filename).read_text())
+        record = json.loads((cos_home() / "usage.json").read_text())
     except (OSError, ValueError):
         return True, None
     if not isinstance(record, dict):
@@ -719,22 +717,71 @@ def usage_summary() -> dict:
             "week_by_kind": {k: round(v, 2) for k, v in sorted(by_kind.items(), key=lambda kv: -kv[1])}, "claude_limits": limits}
 
 
-def list_runs(limit: int = 100, include_running: bool = False, include_live: bool = False) -> list[dict]:
+# run id -> ((inode, mtime_ns, size) of its meta.json, parsed meta). Every meta write replaces the file
+# (write_meta), so a write from any process (bot, dashboard, CLI, neo-run, watches) changes the key and the
+# next listing reads it again. Only a stat per run is left on the hot path, not a read and parse.
+_META_CACHE: dict[str, tuple[tuple[int, int, int], dict]] = {}
+_META_CACHE_LOCK = threading.Lock()
+
+
+def _copy_json(value):
+    """A deep copy of parsed JSON (dicts, lists, scalars), several times faster than copy.deepcopy."""
+    if isinstance(value, dict):
+        return {k: _copy_json(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_copy_json(v) for v in value]
+    return value
+
+
+def _cached_meta(base: str, run_id: str) -> Optional[dict]:
+    """This run's meta (the cached copy while meta.json is unchanged), or None when it has none or it's broken."""
+    path = os.path.join(base, run_id, "meta.json")
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    key = (st.st_ino, st.st_mtime_ns, st.st_size)
+    hit = _META_CACHE.get(run_id)
+    if hit and hit[0] == key:
+        return hit[1]
+    try:
+        with open(path, encoding="utf-8") as fh:
+            meta = json.loads(fh.read())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(meta, dict):
+        return None
+    with _META_CACHE_LOCK:
+        _META_CACHE[run_id] = (key, meta)
+    return meta
+
+
+def list_runs(limit: int = 100, include_running: bool = False, include_live: bool = False,
+              before: Optional[str] = None, match: Optional[Callable[[dict], bool]] = None) -> list[dict]:
     """The newest `limit` runs by creation. include_running also keeps every older run that is still
     running: a Slack thread resumes its first run for each follow-up, so a live turn can belong to a
-    run created days and hundreds of runs ago. include_live also keeps older open herdr runs."""
+    run created days and hundreds of runs ago. include_live also keeps older open herdr runs.
+    before: only runs older than that run id (a page cursor). match: only runs it accepts count and are returned.
+    Returns copies: callers may change them without touching the cache."""
+    base = str(runs_dir())
+    names = sorted((e.name for e in os.scandir(base) if valid_run_id(e.name)), reverse=True)
+    scan_all = include_running or include_live
     runs = []
-    for path in sorted(runs_dir().iterdir(), reverse=True):
-        if len(runs) >= limit and not (include_running or include_live):
+    for name in names:
+        if len(runs) >= limit and not scan_all:
             break
-        if not (path / "meta.json").exists() or not valid_run_id(path.name):
+        if before is not None and name >= before:
             continue
-        try:
-            meta = json.loads((path / "meta.json").read_text())
-        except json.JSONDecodeError:
+        meta = _cached_meta(base, name)
+        if meta is None or (match is not None and not match(meta)):
             continue
         if (len(runs) < limit or (include_running and meta.get("status") == "running")
                 or (include_live and meta.get("runtime") == "herdr"
                     and meta.get("status") in ("starting", "running", "waiting", "blocked"))):
-            runs.append(meta)
+            runs.append(_copy_json(meta))
+    if len(_META_CACHE) > len(names):  # forget deleted runs
+        alive = set(names)
+        with _META_CACHE_LOCK:
+            for gone in [k for k in _META_CACHE if k not in alive]:
+                _META_CACHE.pop(gone, None)
     return runs

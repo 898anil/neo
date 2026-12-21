@@ -5,6 +5,7 @@
     neo-slack thread <ts>                             one thread
     neo-slack file <file id> [<save as>]              save a file into the current folder
     neo-slack upload <file> [--title "..."]           post a file you made into the thread the task came from (up to 100 MB)
+    neo-slack say "..."                               post a short update in that thread while you work
 
 Only the conversation the task came from; upload posts through neo's bot. For broader access use Claude's Slack connector.
 """
@@ -96,7 +97,13 @@ def main() -> int:
     u = sub.add_parser("upload")
     u.add_argument("path")
     u.add_argument("--title", default="")
+    y = sub.add_parser("say")
+    y.add_argument("text")
     args = parser.parse_args()
+    if args.what == "say":
+        out = call({"slack": "say", "text": args.text})
+        print("posted in the thread" if out.get("status") == "ok" else out.get("text", "refused"))
+        return 0 if out.get("status") == "ok" else 3
     if args.what == "upload":
         out = upload(args.path, args.title)
         if out.get("status") != "ok":

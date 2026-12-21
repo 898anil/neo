@@ -122,7 +122,6 @@ getent group neo-people >/dev/null || groupadd --system neo-people
 install -o root -g root -m 755 deploy/linux/neo-run /usr/local/bin/neo-run
 install -o root -g root -m 755 deploy/linux/neo-ask /usr/local/bin/neo-ask  # one CoS asks another (cos/broker.py)
 install -o root -g root -m 755 deploy/linux/neo-slack /usr/local/bin/neo-slack  # an agent reads the conversation its task came from
-install -o root -g root -m 755 deploy/linux/neo-drive /usr/local/bin/neo-drive  # shared Google Drive connector
 install -o root -g root -m 700 deploy/linux/neo-account /usr/local/sbin/neo-account
 # Read-only copies of the team's repos for people without GitHub (cos/code_mirror.py): neo writes the
 # mirrors, neo-people may read them, nobody else. setgid: what neo makes inside keeps the group.
@@ -137,8 +136,7 @@ echo "  accounts: $(getent group neo-people | cut -d: -f4 | tr ',' ' ' | sed 's/
 echo "  NEO_ACCOUNTS=$(env_get NEO_ACCOUNTS)"
 
 say "systemd unit $UNIT.service"
-# ~/.neo is named too: install -d leaves a parent it creates to root, and neo keeps its memory and settings there.
-install -d -o "$SVC_USER" -g "$SVC_USER" -m 700 "$SVC_HOME/.neo" "$LOG_DIR"
+install -d -o "$SVC_USER" -g "$SVC_USER" -m 700 "$LOG_DIR"
 HERDR_SESSION="$(env_get NEO_HERDR_SESSION)"; HERDR_SESSION="${HERDR_SESSION:-neo}"
 [[ "$HERDR_SESSION" =~ ^[a-zA-Z0-9_-]+$ ]] || { echo "Invalid NEO_HERDR_SESSION"; exit 1; }
 cat > "/etc/systemd/system/$UNIT-herdr.service" <<UNIT_EOF
