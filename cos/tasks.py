@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import fleet
+from . import fleet, progress
 from .runner import Run, list_runs
 from .store import JsonStore
 
@@ -177,7 +177,10 @@ def _run_row(meta: dict, agents: Optional[dict]) -> dict:
     line = (meta.get("conclusion") or {}).get("line")
     if where == "failed" and not line:
         line = meta.get("note") or ("Ended before it finished. Open it to see how far it got." if cut_off(meta, agents) else "")
-    return {"id": meta["id"], "title": fleet.run_title(meta), "bucket": where, "word": WORDS[where], "line": _clip(line),
+    # Work for another person's neo keeps its words to itself (_own_title), so its steps stay out too.
+    doing = progress.of_run(meta["id"]) if where == "running" and not is_live(meta) and not meta.get("private") else {}
+    line = doing.get("line") or line
+    return {"id": meta["id"], "title": fleet.run_title(meta), "bucket": where, "doing": doing or None, "word": WORDS[where], "line": _clip(line),
             "source": meta.get("source"), "kind": meta.get("kind"), "repo": _repo(meta.get("cwd")), "cost": meta.get("cost_usd"),
             "slack": meta.get("slack_permalink") or meta.get("slack_url"), "at": touched(meta), "live": False}
 
@@ -191,7 +194,9 @@ def _agent_row(agent: dict, run_row: Optional[dict]) -> dict:
     else:
         where = (run_row or {}).get("bucket") or "done"
         where = "done" if where == "running" else where
-    line = (run_row or {}).get("line") if where != "running" else ""
+    doing = (agent.get("doing") or None) if where == "running" else None
+    line = (run_row or {}).get("line") if where != "running" else (doing or {}).get("line")
+    said = "" if doing else agent.get("last_text")  # what it said before this turn is not what it is doing
     base = run_row or {"id": None, "title": agent.get("title") or agent.get("name") or agent.get("pane_id"), "source": "terminal",
                        "kind": None, "cost": None, "slack": agent.get("slack_thread") if isinstance(agent.get("slack_thread"), str) else None,
                        "repo": agent.get("repo") or ""}
@@ -201,7 +206,7 @@ def _agent_row(agent: dict, run_row: Optional[dict]) -> dict:
         base = {**base, "title": agent["title"]}
     base = {k: v for k, v in base.items() if k != "closed"}  # it is open again
     return {**base, "session": agent["session"], "pane": agent.get("pane_id"), "sid": agent.get("session_id"), "live": True, "bucket": where,
-            "word": WORDS[where], "line": line or _clip(agent.get("last_text")), "at": max(agent.get("last_active") or 0, base.get("at") or 0)}
+            "word": WORDS[where], "doing": doing, "line": line or _clip(said), "at": max(agent.get("last_active") or 0, base.get("at") or 0)}
 
 
 def _own_title(meta: dict) -> dict:
@@ -210,7 +215,7 @@ def _own_title(meta: dict) -> dict:
     if not kind.startswith("a2a"):
         return meta
     title = "Work for a colleague's neo" if kind == "a2a-work" else "Answer to a colleague's neo"
-    return {**meta, "title": title, "prompt": title, "conclusion": {**(meta.get("conclusion") or {}), "line": ""}}
+    return {**meta, "private": True, "title": title, "prompt": title, "conclusion": {**(meta.get("conclusion") or {}), "line": ""}}
 
 
 def _found(words: list[str], *texts) -> bool:

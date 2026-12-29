@@ -16,12 +16,13 @@ export type Glance = {
 const HAPPENING_SHOWN = 6;
 const DAY = 86400;
 
-export function cleanTitle(title: string): string {
+// `most`: how long it may be. A row that cuts at its own edge can take a long one.
+export function cleanTitle(title: string, most = 60): string {
   if (/^\s*\[Files attached/.test(title || "")) return "Attached files";
   const t = (title || "").replace(/\s*\[Files attached.*$/s, "").replace(/^(\[[^\]]*\]\s*)+/, "").replace(/\s*\(\d+\)\s*$/, "").trim() || title || "";
-  if (t.length <= 60) return t;
-  const cut = t.slice(0, 60);
-  return `${cut.slice(0, cut.lastIndexOf(" ") > 30 ? cut.lastIndexOf(" ") : 60)}…`;
+  if (t.length <= most) return t;
+  const cut = t.slice(0, most);
+  return `${cut.slice(0, cut.lastIndexOf(" ") > most / 2 ? cut.lastIndexOf(" ") : most)}…`;
 }
 
 export function elapsed(seconds: number): string {

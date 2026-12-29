@@ -36,3 +36,13 @@ it("says so when the item is no longer on the list", () => {
   render(<UndoProvider><Item itemKey="loop:gone" home={home} refresh={async () => {}} /></UndoProvider>);
   expect(screen.getByText("This item is no longer on your list.")).toBeInTheDocument();
 });
+
+it("shows a run's status beside it", async () => {
+  const fetch = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response('{"status":"writing"}'));
+  const run = { ...loopRow, key: "run:r9", kind: "run", loop: undefined } as unknown as HomeRow;
+  render(<UndoProvider><Item itemKey="run:r9" home={{ ...home, decide: [run, loopRow] }} refresh={async () => {}} /></UndoProvider>);
+  expect(await screen.findByText("Writing a summary of this session…")).toBeInTheDocument();
+  expect(String(fetch.mock.calls[0][0])).toContain("/api/digest?key=run%3Ar9");
+  expect(screen.getByText("1 of 2")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Previous" })).toBeDisabled();
+});

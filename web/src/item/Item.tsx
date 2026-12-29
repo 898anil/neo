@@ -5,6 +5,7 @@ import { rowHref } from "../app/open";
 import { useUndo } from "../app/Undo";
 import { cleanTitle } from "../home/glance";
 import { useEffect } from "react";
+import { DigestPanel, useDigest } from "../session/Digest";
 import { loopLane } from "./lane";
 import { ItemActions } from "./Actions";
 import { listRows, ProblemList } from "./ProblemList";
@@ -25,6 +26,7 @@ const when = (at?: number) => (at ? new Date(at * 1000).toLocaleString([], { mon
 export function Item({ itemKey, home, refresh }: { itemKey: string; home: Home; refresh: () => Promise<void> }) {
   const { schedule } = useUndo();
   const row = findRow(home, itemKey);
+  const digest = useDigest(row && /^(run|agent):/.test(row.key) ? row.key : undefined, 500);
   const card = row?.card || {};
   const doIt = (row?.do_it || card.do_it || "").trim();
   const label = card.do_label?.trim() || "Do it";
@@ -71,6 +73,13 @@ export function Item({ itemKey, home, refresh }: { itemKey: string; home: Home; 
   return (
     <div className="reader">
       <ProblemList home={home} current={itemKey} />
+      <div className="item-main">
+      <nav className="item-nav" aria-label="Items">
+        <a className="btn" href="#/">‹ Home</a>
+        {at >= 0 && <span className="num">{at + 1} of {rows.length}</span>}
+        <button type="button" className="btn" disabled={at <= 0} onClick={() => step(-1)}>Previous</button>
+        <button type="button" className="btn" disabled={at < 0 || at >= rows.length - 1} onClick={() => step(1)}>Next</button>
+      </nav>
       <article className="doc">
         <div className="path m">{[row.repo, row.kind === "loop" ? "alert" : row.kind, row.stage_label].filter(Boolean).join(" / ")}</div>
         <h1>{card.headline?.trim() || cleanTitle(row.title)}</h1>
@@ -93,7 +102,8 @@ export function Item({ itemKey, home, refresh }: { itemKey: string; home: Home; 
           {row.slack_href && <a href={row.slack_href} target="_blank" rel="noreferrer">Slack thread</a>}
         </div>
       </article>
-      <aside className="side">
+      <aside className="item-side" aria-label="Status">
+        <DigestPanel {...digest} />
         {lane.length > 0 && (
           <>
             <h3>History</h3>
@@ -109,6 +119,7 @@ export function Item({ itemKey, home, refresh }: { itemKey: string; home: Home; 
           </>
         )}
       </aside>
+      </div>
     </div>
   );
 }

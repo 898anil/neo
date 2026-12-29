@@ -20,3 +20,10 @@
 .pr-panel .meta { color: var(--mute); font-size: 14px; margin: 0 0 10px; }
 .pr-panel .acts { display: flex; gap: 8px; flex-wrap: wrap; }
 .pr-panel a.btn { text-decoration: none; }
+@media (max-width: 720px) {
+  .work { padding: 16px 16px 32px; }
+  .pr-row { grid-template-columns: 14px minmax(0, 1fr) auto; }
+  .pr-row .t { grid-column: 2; white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+  .pr-row .when { grid-column: 3; } .pr-row .s { grid-column: 2 / 4; } .pr-row .tags { grid-column: 2 / 4; justify-content: flex-start; }
+  .pr-panel { padding-left: 24px; }
+}

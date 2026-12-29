@@ -8,12 +8,12 @@
 .watches h2 { font-size: 15px; margin: 0; font-weight: 600; }
 .watches .head .note { color: var(--faint); font-size: 13.5px; margin-right: auto; }
 .watches .count { color: var(--faint); font-size: 13.5px; }
-.filters { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-left: auto; }
+.watches .filters { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; margin-left: auto; }
 .chip { all: unset; cursor: default; font-size: 13.5px; padding: 2px 9px; border: 1px solid var(--rule); border-radius: 999px; color: var(--mute); }
 .chip.on { background: var(--acc-soft); color: var(--selink); border-color: color-mix(in srgb, var(--acc) 45%, transparent); }
 .chip:focus-visible { outline: 2px solid var(--info); }
-.filters select, .filters .find { font: 14px var(--text); background: var(--paper); color: var(--ink); border: 1px solid var(--rule); border-radius: 5px; padding: 3px 6px; }
-.filters .find { width: 140px; }
+.watches .filters select, .watches .filters .find { font: 14px var(--text); background: var(--paper); color: var(--ink); border: 1px solid var(--rule); border-radius: 5px; padding: 3px 6px; }
+.watches .filters .find { width: 140px; }
 .flist, .wlist { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--rule); }
 .flist li, .wlist li { border-bottom: 1px solid var(--rule); }
 .flist a, .wlist button { all: unset; box-sizing: border-box; width: 100%; cursor: default; display: grid; grid-template-columns: 12px 1fr 40px; column-gap: 10px; row-gap: 1px; padding: 8px 8px; align-items: center; }
@@ -22,8 +22,8 @@
 .flist .t, .wlist .t { color: var(--ink); font-size: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .flist .s, .wlist .s { grid-column: 2 / 4; color: var(--faint); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .flist .when, .wlist .when { color: var(--faint); font-size: 12.5px; text-align: right; }
-.sev, .wlist .lamp { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
-.sev-high.sev, .lamp.bad { background: var(--err); } .sev-medium.sev { background: var(--warn); } .sev-low.sev { background: var(--faint); }
+.watches .sev, .wlist .lamp { width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+.watches .sev-high.sev, .lamp.bad { background: var(--err); } .watches .sev-medium.sev { background: var(--warn); } .watches .sev-low.sev { background: var(--faint); }
 .lamp.good { background: var(--ok, #3fb950); } .lamp.run { background: var(--info); } .lamp.off { background: transparent; border: 1px solid var(--faint); }
 .wlist .sys { display: grid; grid-template-columns: 12px 1fr auto; gap: 2px 10px; padding: 8px; align-items: center; }
 .wlist .sys .s { grid-column: 2 / 3; }
@@ -39,3 +39,9 @@
 .start-from { margin: 0 0 12px; align-items: center; } .start-from > span { font-size: 13.5px; color: var(--mute); margin-right: 4px; }
 .last-check { margin-top: 12px; font-size: 14px; color: var(--mute); } .last-check p { margin: 4px 0 0; white-space: pre-wrap; }
 @media (max-width: 900px) { .watches.has-pane { grid-template-columns: 1fr; } .watches.has-pane .col { display: none; } .finding { border-left: 0; } }
+@media (max-width: 720px) {
+  .watches .col, .finding { padding: 16px 16px 32px; }
+  .watches .filters { margin-left: 0; width: 100%; } .chip { padding: 8px 12px; }
+  .watches .filters select, .watches .filters .find { flex: 1 1 130px; min-width: 0; width: auto; height: 40px; }
+  .flist .t, .wlist .t { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+}

@@ -65,3 +65,29 @@ it("says so when the list cannot be loaded", async () => {
   render(<Sessions filter="all" />);
   expect(await screen.findByRole("alert")).toHaveTextContent("broken");
 });
+
+it("opens a row to its latest status, and keeps the row's link for the task", async () => {
+  const running: TaskRow = { id: "r3", title: "Deploy it", bucket: "running", word: "Working", line: "Roll out to dev", source: "slack", at: NOW, live: false, slack: "https://x.slack.com/p3",
+    doing: { line: "Roll out to dev", said: "The build passed, so **dev** is next.", step: "Roll out to dev", step_at: new Date((NOW - 180) * 1000).toISOString() } };
+  vi.mocked(fetch).mockImplementation((input) => Promise.resolve(new Response(JSON.stringify(String(input).includes("/api/digest") ? { status: "none" } : { rows: [running, ...rows], total: 3 }))));
+  render(<Sessions filter="all" />);
+  const button = await screen.findByRole("button", { name: "Latest status of Deploy it" });
+  expect(button).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("region", { name: "Latest status" })).toBeNull();
+  fireEvent.click(button);
+  const panel = screen.getByRole("region", { name: "Latest status" });
+  expect(panel).toHaveTextContent("Now Roll out to devfor 3m");
+  expect(panel).toHaveTextContent("The build passed, so dev is next.");
+  expect(panel).toHaveTextContent("Open the task");
+  await waitFor(() => expect(vi.mocked(fetch).mock.calls.some(([u]) => String(u).includes("/api/digest?key=run%3Ar3"))).toBe(true));
+  fireEvent.click(button);
+  expect(screen.queryByRole("region", { name: "Latest status" })).toBeNull();
+});
+
+it("E opens the chosen row", async () => {
+  render(<Sessions filter="all" />);
+  await screen.findByText("Fix the export");
+  fireEvent.keyDown(window, { key: "j" });
+  fireEvent.keyDown(window, { key: "e" });
+  expect(screen.getByRole("region", { name: "Latest status" })).toHaveTextContent("pick A or B");
+});

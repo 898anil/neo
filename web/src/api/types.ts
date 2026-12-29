@@ -34,6 +34,7 @@ export type RunRow = {
 export type TaskRow = {
   id: string | null; title: string; bucket: "running" | "needs" | "waiting" | "done" | "stopped" | "failed"; word: string; line: string;
   source?: string | null; kind?: string | null; repo?: string; cost?: number | null; slack?: string | null; at: number; live: boolean;
+  doing?: { line: string; said: string; step: string; step_at?: string | null } | null; // cos/progress.py, while it runs
   session?: string; pane?: string; sid?: string | null; closed?: boolean; by_neo?: boolean; // closed: you took it off your list; by_neo: no id, but Neo started it
 };
 export type TaskList = { rows: TaskRow[]; total: number };

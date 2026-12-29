@@ -29,8 +29,8 @@
 .composer { max-width: 756px; margin-left: 54px; display: flex; gap: 10px; align-items: flex-end; border: 1px solid var(--rule); border-radius: 8px; padding: 6px 6px 6px 12px; background: var(--pane); }
 .composer:focus-within { border-color: var(--info); }
 .composer textarea { flex: 1; border: 0; outline: 0; resize: none; font: 15.5px/1.5 var(--text); color: var(--ink); background: transparent; padding: 4px 0; }
-.side { grid-column: 2; grid-row: 1 / 3; border-left: 1px solid var(--rule); background: var(--well); padding: 16px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
-.side .digest { margin-top: 0; }
+.session .side { grid-column: 2; grid-row: 1 / 3; border-left: 1px solid var(--rule); background: var(--well); padding: 16px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.session .side .digest { margin-top: 0; }
 .facts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; font-size: 14px; padding: 4px 2px; }
 .digest-inline { display: none; }
 .facts div { display: flex; flex-direction: column; }
@@ -40,7 +40,7 @@
 .ended .endtitle { font-size: 20px; color: var(--ink); font-weight: 600; margin: 0 0 6px; }
 @media (max-width: 900px) {
   .session { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
-  .side { display: none; }
+  .session .side { display: none; }
   .digest-inline { display: block; }
   .convo-inner { padding: 18px 16px; }
   .composer-wrap { padding: 8px 12px 12px; }

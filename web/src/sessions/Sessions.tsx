@@ -9,6 +9,7 @@ import { prefetchHref } from "../session/feeds";
 import { useUndo } from "../app/Undo";
 import { openNewTask } from "../task/NewTask";
 import { byHand, closable, closeSoon, putBack, useLeaving } from "./closing";
+import { Latest } from "./Latest";
 import { FILTER_LABEL, inFilter, taskHref, taskKey, taskPlace } from "./list";
 import "./sessions.css";
 
@@ -27,7 +28,9 @@ export function Sessions({ filter }: { filter: SessionFilter }) {
     return () => window.clearTimeout(t);
   }, [typed]);
   const params = new URLSearchParams({ ...(query && { q: query }), ...(routine && { automatic: "1" }) }).toString();
-  const poll = usePoll<TaskList>(`/api/tasks${params && `?${params}`}`, 10000);
+  const [busy, setBusy] = useState(false); // something is running: its line changes by the second
+  const poll = usePoll<TaskList>(`/api/tasks${params && `?${params}`}`, busy ? 4000 : 10000);
+  useEffect(() => setBusy(!!poll.data?.rows.some((r) => r.bucket === "running")), [poll.data]);
   const last = useRef<TaskList>(undefined); // the list you had stays up while a search is on its way
   if (poll.data) last.current = poll.data;
   const data = poll.data || last.current;
@@ -47,6 +50,12 @@ export function Sessions({ filter }: { filter: SessionFilter }) {
     setSel(taskKey(next));
     document.getElementById(`task-${taskKey(next)}`)?.scrollIntoView?.({ block: "nearest" });
   };
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set()); // rows showing their latest status
+  const toggle = (r: TaskRow) => setOpen((was) => {
+    const next = new Set(was);
+    if (!next.delete(taskKey(r))) next.add(taskKey(r));
+    return next;
+  });
   const chosen = rows.find((r) => taskKey(r) === sel);
   const close = (r: TaskRow) => {
     if (!closable(r)) return;
@@ -62,6 +71,7 @@ export function Sessions({ filter }: { filter: SessionFilter }) {
     Enter: () => { if (chosen) location.hash = taskHref(chosen); },
     s: () => { if (chosen?.slack) window.open(chosen.slack, "_blank", "noreferrer"); },
     c: () => { if (chosen) close(chosen); },
+    e: () => { if (chosen) toggle(chosen); },
     "/": () => find.current?.focus(),
   });
   return (
@@ -105,19 +115,25 @@ export function Sessions({ filter }: { filter: SessionFilter }) {
             <div key={taskKey(r)} id={`task-${taskKey(r)}`} role="listitem" className={`srow${taskKey(r) === sel ? " sel" : ""}`} aria-current={taskKey(r) === sel ? "true" : undefined}>
               <span className={`sdot b-${r.bucket}${r.bucket === "running" ? " pulse" : ""}`} aria-hidden />
               <div className="what">
-                <a className="ellipsis opens" href={taskHref(r)} onPointerEnter={() => void prefetchHref(taskHref(r))}>{cleanTitle(r.title)}</a>
+                <a className="ellipsis opens" href={taskHref(r)} onPointerEnter={() => void prefetchHref(taskHref(r))}>{cleanTitle(r.title, 160)}</a>
                 {r.line && <span className="ellipsis sline">{r.line}</span>}
               </div>
-              <div className="where">
-                <span className="ellipsis">{taskPlace(r)}</span>
-                {r.slack && <a href={r.slack} target="_blank" rel="noreferrer">Open thread</a>}
+              <div className="meta">
+                <div className="where">
+                  <span className="ellipsis">{taskPlace(r)}</span>
+                  {r.slack && <a href={r.slack} target="_blank" rel="noreferrer">Open thread</a>}
+                </div>
+                <span className={`stat b-${r.bucket}`}>{r.word}</span>
+                <span className="cost num">{typeof r.cost === "number" && r.cost > 0 ? `$${r.cost.toFixed(2)}` : ""}</span>
+                <span className="age num">{r.at ? elapsed(Math.max(0, now - r.at)) : ""}</span>
               </div>
-              <span className={`stat b-${r.bucket}`}>{r.word}</span>
-              <span className="cost num">{typeof r.cost === "number" && r.cost > 0 ? `$${r.cost.toFixed(2)}` : ""}</span>
-              <span className="age num">{r.at ? elapsed(Math.max(0, now - r.at)) : ""}</span>
+              <button type="button" className="expand" aria-expanded={open.has(taskKey(r))} aria-controls={`latest-${taskKey(r)}`} aria-label={`Latest status of ${cleanTitle(r.title)}`} title="Latest status (E)" onClick={() => toggle(r)}>
+                <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
+              </button>
               {r.closed ? <button type="button" className="btn end" aria-label={`Put back ${cleanTitle(r.title)}`} onClick={() => { setTrouble(undefined); putBack(r).then(poll.refresh, (e: Error) => setTrouble(`Couldn't put it back: ${e.message}`)); }}>Put back</button>
                 : closable(r) ? <button type="button" className="btn end" aria-label={`Close ${cleanTitle(r.title)}`} title={r.live ? "Ends the agent and takes the task off this list" : "Takes the task off this list"} onClick={() => close(r)}>Close</button>
-                : <span />}
+                : <span className="end" />}
+              {open.has(taskKey(r)) && <Latest row={r} id={`latest-${taskKey(r)}`} now={now} />}
             </div>
           ))}
         </div>

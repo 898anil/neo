@@ -260,3 +260,51 @@ test("closing a task takes it off the list, and Undo brings it back", async ({ p
   await expect(row).toHaveCount(1);
   expect(calls).not.toContain("POST /api/tasks/close");
 });
+
+test("on a phone every page is one tap away and a row opens to its status", async ({ page }) => {
+  await stubApi(page, []);
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto("./#/sessions");
+  const inside = async (name: string) => {
+    const box = await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name, exact: true }).boundingBox();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(360);
+    expect(box!.height).toBeGreaterThanOrEqual(40);
+  };
+  for (const name of ["Home", "Sessions", "Watches", "PRs", "History", "Memory", "Settings"]) await inside(name);
+  await expect(page.getByRole("button", { name: "New task" }).first()).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: "Latest status of Weekly numbers" }).click();
+  const panel = page.getByRole("region", { name: "Latest status" });
+  await expect(panel.getByRole("link", { name: "Open the task" })).toBeVisible();
+  await expect(page).toHaveURL(/#\/sessions$/); // the row's own link stays under the button
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+});
+
+test("an item uses the room it has", async ({ page }) => {
+  await stubApi(page, []);
+  await page.setViewportSize({ width: 1500, height: 850 });
+  await page.goto("./#/item/run%3Aa");
+  const text = await page.locator(".doc").boundingBox();
+  const side = await page.locator(".item-side").boundingBox();
+  expect(text!.x).toBeLessThan(310); // right beside the list
+  expect(text!.width).toBeGreaterThan(700);
+  expect(side!.x).toBeGreaterThanOrEqual(text!.x + text!.width - 1);
+});
+
+test("the next item does not show the last one's summary", async ({ page }) => {
+  await stubApi(page, []);
+  await page.goto("./#/item/run%3Aa");
+  const summary = page.locator(".item-side .digest");
+  await expect(summary).toBeVisible();
+  await page.route("**/api/digest*", () => {}); // the next one's never answers
+  await page.keyboard.press("j");
+  await expect(page).toHaveURL(/agent%3As1$/);
+  await expect(summary).toHaveCount(0);
+});
+
+test("titles keep their room on a tablet", async ({ page }) => {
+  await stubApi(page, []);
+  await page.setViewportSize({ width: 768, height: 1000 });
+  await page.goto("./#/sessions");
+  expect((await page.locator(".srow .what").first().boundingBox())!.width).toBeGreaterThan(200);
+});

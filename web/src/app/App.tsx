@@ -45,7 +45,7 @@ export function App() {
   if (route.name === "home") {
     body = home ? <Home home={home} refresh={poll.refresh} /> : <p className="loading">Loading what needs you…</p>;
   } else if (route.name === "item") {
-    body = home ? <Item itemKey={route.key} home={home} refresh={poll.refresh} /> : <p className="loading">Opening…</p>;
+    body = home ? <Item key={route.key} itemKey={route.key} home={home} refresh={poll.refresh} /> : <p className="loading">Opening…</p>;
   } else if (route.name === "sessions") {
     body = <Sessions filter={route.filter} />;
   } else if (route.name === "history") {
@@ -67,7 +67,7 @@ export function App() {
 
   return (
     <UndoProvider>
-      <div className="app">
+      <div className={`app${poll.connected ? "" : " offline"}`}>
         <header className="titlebar">
           <b className="brand">neo</b>
           <nav className="tabs" aria-label="Pages">
@@ -93,6 +93,7 @@ export function App() {
           hints={route.name === "sessions" ? (
             <>
               <span><kbd>J</kbd> <kbd>K</kbd> move</span>
+              <span><kbd>E</kbd> latest status</span>
               <span><kbd>C</kbd> close</span>
               <span><kbd>↵</kbd> open</span>
               <span><kbd>S</kbd> Slack thread</span>
