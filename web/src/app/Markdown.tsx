@@ -1,4 +1,4 @@
-import { memo } from "react";
+import { memo, useRef, useState } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
@@ -19,7 +19,27 @@ function Link({ href, children }: { href?: string; children?: React.ReactNode })
   return <a href={href} target="_blank" rel="noreferrer">{children}</a>;
 }
 
+export function CopyButton({ text, label = "Copy" }: { text: () => string; label?: string }) {
+  const [state, setState] = useState<"" | "Copied" | "Couldn't copy">("");
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text());
+      setState("Copied");
+    } catch {
+      setState("Couldn't copy"); // no permission, or not a secure page
+    }
+    window.setTimeout(() => setState(""), 1500);
+  };
+  return <button type="button" className="copy" onClick={() => void copy()}>{state || label}</button>;
+}
+
+function Code({ children }: { children?: React.ReactNode }) {
+  const pre = useRef<HTMLPreElement>(null);
+  return <div className="md-code"><pre ref={pre}>{children}</pre><CopyButton text={() => pre.current?.textContent?.replace(/\n$/, "") || ""} /></div>;
+}
+
 const components: Components = {
+  pre: ({ children }) => <Code>{children}</Code>,
   a: ({ href, children }) => <Link href={href}>{children}</Link>,
   // A link, not the picture: loading one tells its server that you read this.
   img: ({ src, alt }) => <Link href={typeof src === "string" ? src : undefined}>{alt || "image"}</Link>,

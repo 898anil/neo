@@ -1,10 +1,13 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 
 import { cleanTitle } from "../home/glance";
 import { Composer } from "./Composer";
 import { useAgentFeed, useRunFeed, type Feed, type RunMeta } from "./feeds";
 import { Log } from "./Log";
+import { MediaContext, useRunMedia } from "../media/media";
+import { Gallery } from "../media/Tiles";
+import { Viewer } from "../media/Viewer";
 import { DigestPanel, useDigest } from "./Digest";
 import { reconcile, type OutboxItem } from "./outbox";
 import { CloseSession, Rename } from "./SessionTools";
@@ -16,20 +19,20 @@ import "./session.css";
 type AgentRoute = Extract<Route, { name: "agent" }>;
 type RunRoute = Extract<Route, { name: "run" }>;
 
-function useOutbox(events: Feed<unknown>["events"], post: (text: string) => Promise<unknown>, after: () => void) {
+function useOutbox(events: Feed<unknown>["events"], post: (text: string, id: string) => Promise<unknown>, after: () => void, final?: boolean) {
   const [outbox, setOutbox] = useState<OutboxItem[]>([]);
   useEffect(() => {
     setOutbox((o) => (o.length ? reconcile(o, events, Date.now()) : o));
   }, [events]);
   useEffect(() => {
-    if (!outbox.some((o) => o.state === "sent")) return;
+    if (!outbox.some((o) => o.state === "sent" && !o.final)) return;
     const t = window.setInterval(() => setOutbox((o) => reconcile(o, events, Date.now())), 5000);
     return () => window.clearInterval(t);
   }, [outbox, events]);
   const deliver = (item: OutboxItem) => {
-    post(item.text)
+    post(item.text, item.id)
       .then(() => {
-        setOutbox((o) => o.map((x) => (x.id === item.id ? { ...x, state: "sent", at: Date.now() } : x)));
+        setOutbox((o) => o.map((x) => (x.id === item.id ? { ...x, state: "sent", at: Date.now(), final } : x)));
         after();
       })
       .catch((e) => setOutbox((o) => o.map((x) => (x.id === item.id ? { ...x, state: "failed", error: e instanceof Error ? e.message : String(e) } : x))));
@@ -62,13 +65,25 @@ function Ended({ runId }: { runId?: string | null }) {
 
 function Shell(props: {
   title: string; path: string; slack?: string | null; status?: string; facts: [string, React.ReactNode][]; digestKey?: string;
-  feed: Feed<unknown>; actions: React.ReactNode; post: (t: string) => Promise<unknown>; placeholder: string; locked?: boolean; notice?: React.ReactNode;
+  feed: Feed<unknown>; actions: React.ReactNode; post: (t: string, id: string) => Promise<unknown>; final?: boolean; placeholder: string; locked?: boolean; notice?: React.ReactNode;
+  runId?: string; quick?: boolean;
 }) {
-  const { outbox, send, retry } = useOutbox(props.feed.events, props.post, props.feed.refresh);
+  const { outbox, send, retry } = useOutbox(props.feed.events, props.post, props.feed.refresh, props.final);
   const digest = useDigest(props.digestKey);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const before = useRef(0); // earlier events loaded in front are not news
   const anchor = useRef<number | null>(null); // distance from the bottom to keep while earlier events load
+  const items = useRunMedia(props.runId, props.feed.events.length);
+  const [shown, setShown] = useState<string | null>(null);
+  const media = useMemo(() => ({ runId: props.runId, items, open: setShown }), [props.runId, items]);
+  const closeViewer = useCallback(() => setShown(null), []);
+  const [away, setAway] = useState(false); // scrolled up, reading something earlier
+  const count = props.feed.events.length;
+  const seen = useRef(count);
+  if (!away) seen.current = count;
+  const fresh = Math.max(0, count - seen.current - ((props.feed.prepended || 0) - before.current));
+  if (!away) before.current = props.feed.prepended || 0;
   const older = props.feed.older;
   const loadOlder = useCallback(async () => {
     const el = scroller.current;
@@ -83,15 +98,35 @@ function Shell(props: {
       el.scrollTop = el.scrollHeight - anchor.current; // what you were reading stays where it was
       anchor.current = null;
     } else if (stick.current) el.scrollTop = el.scrollHeight;
-  }, [props.feed.events, outbox]);
+  }, [props.feed.events, outbox, items]);
+  const inner = useRef<HTMLDivElement>(null);
+  useEffect(() => { // pictures take their height when they arrive: stay at the end if that is where you were
+    if (!inner.current || typeof ResizeObserver === "undefined") return;
+    const watch = new ResizeObserver(() => {
+      const el = scroller.current;
+      if (el && stick.current) el.scrollTop = el.scrollHeight;
+    });
+    watch.observe(inner.current);
+    return () => watch.disconnect();
+  }, []);
+  const latest = () => {
+    const el = scroller.current;
+    if (!el) return;
+    stick.current = true;
+    setAway(false);
+    el.scrollTop = el.scrollHeight;
+  };
   return (
+    <MediaContext.Provider value={media}>
     <div className="session">
       <div className="convo" ref={scroller} onScroll={(e) => {
         const el = e.currentTarget;
-        stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+        const left = el.scrollHeight - el.scrollTop - el.clientHeight;
+        stick.current = left < 80;
+        setAway(left > 400);
         if (el.scrollTop < 600) void loadOlder(); // near the top: fetch the page before
       }}>
-        <div className="convo-inner">
+        <div className="convo-inner" ref={inner}>
           <div className="path m">{props.path}</div>
           <header className="convo-head">
             <h1 className="ellipsis" title={props.title}>{props.title}</h1>
@@ -106,18 +141,22 @@ function Shell(props: {
         </div>
       </div>
       <div className="composer-wrap">
+        {away && <button type="button" className="latest" onClick={latest}>{fresh > 0 ? `${fresh} new below` : "Jump to latest"} ↓</button>}
         {props.notice && <p className="composer-note">{props.notice}</p>}
-        <Composer onSend={send} placeholder={props.placeholder} disabled={props.locked} />
+        <Composer onSend={send} placeholder={props.placeholder} disabled={props.locked} quick={props.quick && !outbox.length} />
       </div>
       <aside className="side">
         <DigestPanel {...digest} />
+        <Gallery />
         <div className="facts">
           {props.facts.filter(([, v]) => v).map(([k, v]) => (
             <div key={k}><span>{k}</span><b>{v}</b></div>
           ))}
         </div>
       </aside>
+      {shown && props.runId && <Viewer items={items} at={shown} runId={props.runId} onMove={setShown} onClose={closeViewer} />}
     </div>
+    </MediaContext.Provider>
   );
 }
 
@@ -154,25 +193,43 @@ function AgentSession({ route }: { route: AgentRoute }) {
       title={cleanTitle(d.title || d.name || "Session")}
       path={`${d.repo || d.cwd || route.session} / ${route.pane}`}
       status={d.status}
-      slack={d.slack_thread}
+      slack={d.slack_url}
       feed={feed as Feed<unknown>}
       actions={actions}
       placeholder="Message the agent"
+      runId={d.run_id || undefined}
+      quick={d.attention === "reply"}
       digestKey={d.session_id ? `agent:${d.session_id}` : undefined}
       post={async (text) => {
         setFast(true);
         window.setTimeout(() => setFast(false), 30000);
         return api(`${base}/prompt`, { method: "POST", json: { text } });
       }}
-      facts={[["Engine", d.engine], ["Folder", d.cwd], ["Slack", d.slack_thread ? <a href={d.slack_thread} target="_blank" rel="noreferrer">Thread</a> : null]]}
+      facts={[["Engine", d.engine], ["Folder", d.cwd], ["Slack", d.slack_url ? <a href={d.slack_url} target="_blank" rel="noreferrer">Thread</a> : null]]}
     />
   );
 }
+
+const REOPEN_TRIES = 60; // every 2 seconds
 
 function RunSession({ id, log }: { id: string; log?: boolean }) {
   const feed = useRunFeed(id);
   const m: RunMeta | undefined = feed.meta;
   const target = m && !log ? liveTarget(m) : null;
+  const [replied, setReplied] = useState(false);
+  useEffect(() => { // a reply reopens the conversation as a new run: go there when it exists
+    if (!replied) return;
+    let tries = 0;
+    let stopped = false; // you went somewhere else
+    const t = window.setInterval(() => {
+      tries += 1;
+      if (tries > REOPEN_TRIES) setReplied(false);
+      api<RunMeta>(`/api/runs/${encodeURIComponent(id)}`).then((now) => {
+        if (now.continued_by && !stopped) location.hash = routeHref({ name: "run", id: now.continued_by });
+      }).catch(() => {});
+    }, 2000);
+    return () => { stopped = true; window.clearInterval(t); };
+  }, [replied, id]);
   useEffect(() => {
     if (!target) return;
     rememberLive(target, id);
@@ -183,6 +240,8 @@ function RunSession({ id, log }: { id: string; log?: boolean }) {
   const running = m.status === "running";
   const live = isLive(m);
   const there = liveTarget(m);
+  const reply = live && !!m.can_reply; // through its Slack thread, which reopens it
+  const waits = !running && ["needs-you", "blocked"].includes(m.conclusion?.state || "") && !m.continued_by;
   return (
     <Shell
       title={cleanTitle(m.title || m.prompt || id)}
@@ -198,12 +257,19 @@ function RunSession({ id, log }: { id: string; log?: boolean }) {
             save={(title) => api(`/api/runs/${encodeURIComponent(id)}/rename`, { method: "POST", json: { title } }).then(feed.refresh)} />
         </>
       )}
-      placeholder={live
+      runId={id}
+      quick={waits}
+      placeholder={reply ? "Reply to carry on this conversation" : live
         ? (there ? "This run is live in a terminal: open its agent to write to it" : (m.slack_url ? "This live session was closed. Reply in its Slack thread to carry on." : "This live run's terminal has ended. Start a new task to continue."))
         : running ? "Neo is working. You can follow up when this turn ends." : "Follow up"}
-      locked={running || live}
-      notice={live && there ? <a href={there}>Open the live agent to write to it</a> : null}
-      post={(prompt) => api(`/api/runs/${encodeURIComponent(id)}/message`, { method: "POST", json: { prompt } })}
+      locked={(running || live) && !reply}
+      notice={m.continued_by ? <a href={routeHref({ name: "run", id: m.continued_by })}>This conversation went on. Open where it is now</a>
+        : live && there ? <a href={there}>Open the live agent to write to it</a> : replied ? "Sent. Opening the conversation as soon as it is back…" : null}
+      final={reply}
+      post={(prompt, message) => api(`/api/runs/${encodeURIComponent(id)}/message`, { method: "POST", json: { prompt, id: message } }).then((r) => {
+        if (reply) setReplied(true);
+        return r;
+      })}
       facts={[["Status", m.status], ["Mode", m.mode], ["Cost of this run", typeof m.cost_usd === "number" ? `$${m.cost_usd.toFixed(2)}` : null],
         ["Slack", m.slack_url ? <a href={m.slack_url} target="_blank" rel="noreferrer">Thread</a> : null]]}
     />

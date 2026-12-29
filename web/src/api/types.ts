@@ -24,7 +24,7 @@ export type Home = {
 };
 export type AgentRow = {
   session: string; pane_id: string; session_id?: string; title?: string; name?: string; status: string;
-  last_text?: string; repo?: string; cwd?: string; engine?: string; last_active?: number; run_id?: string | null;
+  last_text?: string; repo?: string; cwd?: string; engine?: string; last_active?: number; run_id?: string | null; attention?: string;
 };
 export type RunRow = {
   id: string; title?: string; prompt?: string; status?: string; created_at?: number | string; updated_at?: number | string; cost_usd?: number;
@@ -60,7 +60,7 @@ export type Overview = {
 };
 export type BoardEvent = { kind: string; title?: string; body?: string; ts?: number | string; data?: unknown };
 export type AgentDetail = AgentRow & {
-  events: BoardEvent[]; events_from?: number; card?: Card | null; card_key?: string; slack_thread?: string | null;
+  events: BoardEvent[]; events_from?: number; card?: Card | null; card_key?: string; slack_url?: string | null;
 };
 export type Notifications = { paused: boolean; until?: number | "forever" | null; text: string };
 export type SettingsData = { default_engine: string; notifications?: Notifications };

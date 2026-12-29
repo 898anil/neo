@@ -19,6 +19,7 @@ cards.json
 chief.json
 urgent.json
 task_notices.json
+/media/
 seen.json
 titles.json
 loops.json

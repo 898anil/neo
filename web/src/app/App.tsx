@@ -90,7 +90,14 @@ export function App() {
         <NewTask overview={overview.data} />
         <StatusBar
           connected={poll.connected}
-          hints={route.name === "home" && (
+          hints={route.name === "sessions" ? (
+            <>
+              <span><kbd>J</kbd> <kbd>K</kbd> move</span>
+              <span><kbd>↵</kbd> open</span>
+              <span><kbd>S</kbd> Slack thread</span>
+              <span><kbd>/</kbd> search</span>
+            </>
+          ) : route.name === "home" && (
             <>
               <span><kbd>1</kbd>–<kbd>9</kbd> do it</span>
               <span><kbd>J</kbd> <kbd>K</kbd> move</span>

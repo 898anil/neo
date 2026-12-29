@@ -1,0 +1,50 @@
+.tiles { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0 4px; white-space: normal; }
+.tile { all: unset; cursor: zoom-in; position: relative; display: flex; box-sizing: border-box; height: 180px; min-width: 110px; max-width: 100%; border: 1px solid var(--rule); border-radius: 8px; overflow: hidden; background: var(--well); }
+.tile:hover { border-color: var(--info); }
+.tile:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.tile img, .tile video { display: block; height: 100%; width: auto; min-width: 100%; max-width: 420px; object-fit: cover; pointer-events: none; }
+.tile video { min-width: 200px; background: #000; }
+.tile-name { position: absolute; inset: auto 0 0 0; padding: 14px 8px 5px; font-size: 12.5px; color: #fff; background: linear-gradient(transparent, rgb(0 0 0 / 0.72)); opacity: 0; transition: opacity 0.12s; }
+.tile:hover .tile-name, .tile:focus-visible .tile-name, .tile.video .tile-name { opacity: 1; }
+.tile-none { margin: auto; padding: 0 12px 14px; color: var(--mute); font-size: 13.5px; }
+.tile-none ~ .tile-name { opacity: 1; background: none; color: var(--mute); }
+.tile .play { position: absolute; left: 50%; top: 50%; width: 42px; height: 42px; margin: -21px; border-radius: 50%; background: rgb(0 0 0 / 0.6); pointer-events: none; }
+.tile .play::before { content: ""; position: absolute; left: 16px; top: 12px; border-left: 14px solid #fff; border-block: 9px solid transparent; }
+.tile-none ~ .play { display: none; }
+.tile-more { cursor: pointer; align-items: center; justify-content: center; color: var(--info); font-size: 14px; }
+.tiles.small .tile { height: 84px; min-width: 64px; }
+.tiles.small .tile video { min-width: 110px; }
+.tiles.small .tile img, .tiles.small .tile video { max-width: 170px; }
+.tiles.small .play { transform: scale(0.65); }
+.gallery { margin: 14px 2px; }
+.gallery h2 { font-size: 13.5px; font-weight: 600; color: var(--mute); margin: 0 0 6px; }
+.gallery h2 .num { font-weight: 400; color: var(--faint); margin-left: 4px; }
+.gallery .tiles.small { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 0; }
+.gallery .tiles.small .tile { min-width: 0; height: 78px; }
+.gallery .tiles.small .tile img, .gallery .tiles.small .tile video { width: 100%; min-width: 0; max-width: none; }
+
+.viewer { position: fixed; inset: 0; z-index: 60; display: grid; grid-template-rows: auto minmax(0, 1fr); background: #0f1014; color: #e9eaee; outline: 0; }
+.viewer header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; }
+.viewer header .num { color: #a5a8b3; font-size: 13.5px; white-space: nowrap; }
+.viewer .grow { flex: 1; }
+.viewer .btn { background: transparent; color: inherit; border-color: rgb(255 255 255 / 0.25); text-decoration: none; white-space: nowrap; }
+.viewer .btn:hover { background: rgb(255 255 255 / 0.1); }
+.viewer .btn kbd { color: #a5a8b3; background: none; border-color: rgb(255 255 255 / 0.25); }
+.viewer .stage { display: grid; place-items: center; overflow: hidden; padding: 4px 64px 24px; min-height: 0; }
+.viewer .stage img, .viewer .stage video { max-width: 100%; max-height: 100%; min-height: 0; border-radius: 4px; }
+.viewer .stage img { cursor: zoom-in; background: repeating-conic-gradient(#d6d7dc 0 25%, #fff 0 50%) 0 0 / 18px 18px; }
+.viewer .stage.zoomed { display: block; overflow: auto; padding: 0; }
+.viewer .stage.zoomed img { max-width: none; max-height: none; min-width: 160%; cursor: zoom-out; border-radius: 0; }
+.viewer .step { all: unset; cursor: pointer; position: absolute; top: 50%; width: 44px; height: 64px; margin-top: -32px; text-align: center; font-size: 38px; line-height: 58px; border-radius: 8px; color: #e9eaee; background: rgb(15 16 20 / 0.6); }
+.viewer .step:hover:not([aria-disabled="true"]) { background: rgb(60 62 72 / 0.9); }
+.viewer .step:focus-visible { outline: 2px solid #fff; }
+.viewer .step[aria-disabled="true"] { opacity: 0.2; cursor: default; background: none; }
+.viewer .prev { left: 10px; } .viewer .next { right: 10px; }
+.viewer-none { color: #a5a8b3; }
+@media (max-width: 900px) {
+  .viewer .stage { padding: 4px 8px 72px; }
+  .viewer .step { top: auto; bottom: 6px; margin: 0; }
+  .viewer .btn kbd { display: none; }
+  .tile { height: 150px; }
+  .tile-name { opacity: 1; }
+}

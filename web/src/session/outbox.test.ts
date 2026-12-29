@@ -1,5 +1,5 @@
 import type { BoardEvent } from "../api/types";
-import { reconcile, type OutboxItem } from "./outbox";
+import { CONFIRM_MS, reconcile, type OutboxItem } from "./outbox";
 
 const T0 = 1_000_000;
 const item = (over: Partial<OutboxItem> = {}): OutboxItem => ({ id: "1", text: "run the tests", at: T0, state: "sent", ...over });
@@ -29,4 +29,9 @@ it("accepts a matching prompt without a time", () => {
 it("leaves sending and failed entries alone", () => {
   const items = [item({ id: "a", state: "sending" }), item({ id: "b", state: "failed" })];
   expect(reconcile(items, [], T0 + 60_000)).toEqual(items);
+});
+
+it("a reply that is answered elsewhere never asks to be sent again", () => {
+  const sent: OutboxItem = { id: "1", text: "go on", at: 0, state: "sent", final: true };
+  expect(reconcile([sent], [], CONFIRM_MS * 10)).toEqual([sent]);
 });

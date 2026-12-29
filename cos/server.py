@@ -50,7 +50,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from . import ask, brief, cards, digest, fleet, home, loops, memory, mentions, pause, settings, tasks, watches, work
 from .config import agent_brief, default_engine, owner_fields, workdir
@@ -447,10 +447,52 @@ def pid_alive(pid: int | None) -> bool:
 LOOP_ACTIONS = {"mute": "muted", "close": "closed", "open": "open"}
 
 
+def may_see_files(meta: dict, viewer: str | None) -> bool:
+    """Whether a run's page may show its files: only to the person whose run it is (the owner may open a colleague's run,
+    but not their files), never in a run that answered someone else, and for a person other than the owner only from
+    their own account: a run without one works among the owner's files."""
+    from . import accounts
+    from .people import is_owner
+
+    if is_owner(viewer):
+        return is_owner(meta.get("slack_user"))
+    return (viewer == meta.get("slack_user") and not is_a2a(meta) and accounts.isolated(viewer)
+            and meta.get("account") not in (None, "", accounts.owner_account()))
+
+
 def page_run(meta: dict, person: bool) -> dict:
     """A run as its page gets it: called what the lists call it, not by the thread context its prompt opens with."""
     row = person_run(meta) if person else meta
-    return {**row, "title": fleet.run_title(row)}
+    return {**row, "title": fleet.run_title(row), **({"can_reply": True} if not person and reply_in_thread(meta) else {})}
+
+
+# Set by the bot: (run meta, text) -> a Future of it, puts what the owner wrote on a live run's page in its Slack thread and answers
+# it there, which reopens the conversation if it was closed (app.py reply_from_dashboard).
+REPLY: list = []
+REPLY_SECONDS = 20
+_replies: dict[str, object] = {}  # the page's id of a message -> its Future, so sending it again never posts it twice
+_replies_lock = threading.Lock()
+
+
+def send_reply(meta: dict, text: str, message_id: str) -> None:
+    """Returns once the words are in the thread; TimeoutError when Slack is slow (they may still arrive)."""
+    key = f"{meta['id']}|{message_id}" if message_id else ""
+    with _replies_lock:
+        sent = _replies.get(key) if key else None
+        if sent is None or sent.done() and sent.exception():
+            sent = REPLY[0](meta, text)
+            if key:
+                _replies[key] = sent
+                while len(_replies) > 500:
+                    _replies.pop(next(iter(_replies)))
+    sent.result(timeout=REPLY_SECONDS)
+
+
+def reply_in_thread(meta: dict) -> bool:
+    from .people import is_owner
+
+    return bool(REPLY and meta.get("runtime") == "herdr" and not meta.get("continued_by")
+                and meta.get("slack_channel") and meta.get("slack_thread") and is_owner(meta.get("slack_user")))
 
 
 def fresh_meta(run: Run) -> dict:
@@ -890,11 +932,13 @@ class Handler(BaseHTTPRequestHandler):
             page = self._runs_page(viewer)
             if page is not None:
                 self._json(page)
-        elif len(parts) in (3, 4) and parts[:2] == ["api", "runs"] and (len(parts) == 3 or parts[3] in ("stream", "events")):
+        elif (len(parts) in (3, 4) or len(parts) == 5 and parts[3] == "media") and parts[:2] == ["api", "runs"] and (len(parts) == 3 or parts[3] in ("stream", "events", "media")):
             run = self._viewers_run(viewer, parts[2])
             if not run:
                 return True
-            if len(parts) == 4 and parts[3] == "events":  # dashboard v2: earlier events, a page at a time
+            if len(parts) > 3 and parts[3] == "media":
+                self._run_media(run, viewer, unquote(parts[4]) if len(parts) == 5 else None)
+            elif len(parts) == 4 and parts[3] == "events":  # dashboard v2: earlier events, a page at a time
                 query = parse_qs(urlparse(self.path).query)
                 try:
                     before = max(0, int((query.get("before") or ["0"])[0]))
@@ -914,6 +958,57 @@ class Handler(BaseHTTPRequestHandler):
         else:
             return False
         return True
+
+    def _run_media(self, run: Run, viewer: str | None, key: str | None):
+        """The pictures and videos of a run (cos/media.py), or one of them by its key, in ranges so a video can be
+        sought. The caller checked that the viewer may open the run."""
+        from . import media
+
+        meta = run.meta()
+        if not may_see_files(meta, viewer):
+            return self._json({"media": []}) if key is None else self._error(HTTPStatus.NOT_FOUND, "file not found")
+        if key is None:
+            return self._json({"media": [media.public(r) for r in media.listing(run)]})
+        try:
+            found = media.fetch(run, key)
+        except (OSError, RuntimeError, ValueError, http.client.HTTPException) as exc:
+            log.warning("could not get %s of run %s: %s", key, run.id, exc)
+            found = None
+        if not found:
+            return self._error(HTTPStatus.NOT_FOUND, "file not found")
+        fh, content_type, name = found
+        with fh:
+            size = os.fstat(fh.fileno()).st_size
+            try:
+                part = media.byte_range(self.headers.get("Range"), size)
+            except ValueError:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return None
+            first, last = part or (0, size - 1)
+            self.send_response(HTTPStatus.PARTIAL_CONTENT if part else HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("Content-Disposition", f"inline; filename*=UTF-8''{quote(name)}")
+            self.send_header("Accept-Ranges", "bytes")
+            if part:
+                self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+            self.send_header("Content-Length", str(last - first + 1))
+            self.send_header("Cache-Control", "private, max-age=86400, immutable")  # a changed file has another key
+            self.end_headers()
+            fh.seek(first)
+            left = last - first + 1
+            try:
+                while left > 0 and (chunk := fh.read(min(left, 1 << 18))):
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                self.close_connection = True  # the player moved on
+        return None
 
     def _settings_for(self, viewer: str | None) -> dict:
         """The default engine is each person's own; pausing notifications is the owner's (their channel)."""
@@ -1583,6 +1678,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(HTTPStatus.BAD_REQUEST, "title is required")
             run.update_meta(title=title)
             return self._json({"ok": True})
+        if action == "message" and reply_in_thread(meta):
+            prompt = str((body or {}).get("prompt", "")).strip()
+            if not prompt:
+                return self._error(HTTPStatus.BAD_REQUEST, "prompt is required")
+            try:
+                send_reply(meta, prompt, str((body or {}).get("id") or ""))
+            except TimeoutError:
+                return self._error(HTTPStatus.GATEWAY_TIMEOUT, "Slack hasn't confirmed it yet; trying again won't send it twice")
+            except Exception as exc:  # noqa: BLE001 - Slack said no
+                log.exception("a reply to run %s did not reach its thread", run.id)
+                return self._error(HTTPStatus.BAD_GATEWAY, f"your message did not reach the Slack thread: {str(exc)[:200]}")
+            return self._json({"ok": True}, HTTPStatus.ACCEPTED)
         if meta.get("runtime", "headless") != "headless":
             return self._error(HTTPStatus.CONFLICT, "live runs are controlled from Slack or `herdr session attach`")
         if action == "cancel":
@@ -1679,7 +1786,7 @@ class Handler(BaseHTTPRequestHandler):
                     if line:  # partial line still being written
                         fh.seek(fh.tell() - len(line.encode()))
                     meta = fresh_meta(run)
-                    snapshot = (meta["status"], meta.get("session_id"), meta.get("cost_usd"), meta.get("turns"))
+                    snapshot = (meta["status"], meta.get("session_id"), meta.get("cost_usd"), meta.get("turns"), meta.get("continued_by"))
                     if snapshot != last_meta:
                         shown = page_run(meta, person)
                         write(f"event: meta\ndata: {json.dumps(shown)}\n\n".encode())

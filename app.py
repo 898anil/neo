@@ -3324,10 +3324,36 @@ async def resume_moved(client) -> None:
         task.add_done_callback(_followup_ended)
 
 
+DASHBOARD_REPLIES: set[asyncio.Task] = set()
+
+
+async def reply_from_dashboard(client, meta: dict, text: str) -> None:
+    """The owner answered on a live run's page: their words go in its Slack thread, and are taken up there exactly as
+    if they had typed them in it. Returns once they are in the thread."""
+    channel, thread_ts = meta["slack_channel"], meta["slack_thread"]
+    quoted = "\n".join(f"> {line}" for line in text.splitlines())
+    posted = await client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=clip(f"<@{meta['slack_user']}> from the dashboard:\n{quoted}"),
+                                           unfurl_links=False)
+    task = asyncio.create_task(handle_mention({"user": meta["slack_user"], "channel": channel, "ts": posted["ts"],
+                                               "thread_ts": thread_ts, "text": text}, client))
+    DASHBOARD_REPLIES.add(task)
+    task.add_done_callback(_dashboard_reply_ended)
+
+
+def _dashboard_reply_ended(task: asyncio.Task) -> None:
+    DASHBOARD_REPLIES.discard(task)
+    if not task.cancelled() and task.exception():
+        log.error("a reply from the dashboard failed", exc_info=task.exception())
+
+
 def _start_dashboard() -> None:
     if not DASHBOARD_PORT:
         return
+    from cos import server
     from cos.server import serve
+
+    loop = asyncio.get_running_loop()
+    server.REPLY[:] = [lambda meta, text: asyncio.run_coroutine_threadsafe(reply_from_dashboard(app.client, meta, text), loop)]
 
     threading.Thread(target=serve, args=(DASHBOARD_HOST, int(DASHBOARD_PORT)), daemon=True, name="dashboard").start()
 

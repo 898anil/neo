@@ -120,3 +120,12 @@
 .ln.agent .tx { color: var(--ink); }
 .before { margin-top: 6px; color: var(--mute); }
 .before summary { color: var(--info); font-size: 14px; width: fit-content; }
+.log-tools { text-align: right; font-size: 13.5px; margin: -2px 0 4px; }
+.composer-wrap { position: relative; }
+.latest { all: unset; cursor: pointer; position: absolute; top: -44px; left: 50%; transform: translateX(-50%); padding: 5px 14px; border-radius: 999px; background: var(--ink); color: var(--pane); font-size: 13.5px; font-weight: 500; box-shadow: 0 2px 10px rgb(0 0 0 / 0.25); }
+.latest:focus-visible { outline: 2px solid var(--info); outline-offset: 2px; }
+.quick { max-width: 756px; margin: 0 0 8px 54px; display: flex; flex-wrap: wrap; gap: 6px; }
+.quick button { all: unset; cursor: pointer; font-size: 14px; padding: 3px 12px; border: 1px solid var(--rule); border-radius: 999px; color: var(--ink2); }
+.quick button:hover { border-color: var(--info); color: var(--ink); }
+.quick button:focus-visible { outline: 2px solid var(--info); }
+@media (max-width: 900px) { .quick { margin-left: 0; } }

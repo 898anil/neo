@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { TaskList } from "../api/types";
 import { usePoll } from "../api/usePoll";
 import { routeHref, SESSION_FILTERS, type SessionFilter } from "../app/router";
+import { useKeys } from "../app/keys";
 import { useScrollMemory } from "../app/scrollMemory";
 import { cleanTitle, elapsed } from "../home/glance";
 import { prefetchHref } from "../session/feeds";
@@ -31,13 +32,32 @@ export function Sessions({ filter }: { filter: SessionFilter }) {
   const all = data?.rows || [];
   const rows = inFilter(all, filter);
   const now = Date.now() / 1000;
+  const find = useRef<HTMLInputElement>(null);
+  const [sel, setSel] = useState<string | null>(null); // the row's key: it stays on its task as the list moves
+  const move = (by: number) => {
+    const at = rows.findIndex((r) => taskKey(r) === sel);
+    const next = rows[at < 0 ? (by > 0 ? 0 : rows.length - 1) : Math.min(rows.length - 1, Math.max(0, at + by))];
+    if (!next) return;
+    setSel(taskKey(next));
+    document.getElementById(`task-${taskKey(next)}`)?.scrollIntoView?.({ block: "nearest" });
+  };
+  const chosen = rows.find((r) => taskKey(r) === sel);
+  useKeys({
+    j: () => move(1), ArrowDown: () => move(1), k: () => move(-1), ArrowUp: () => move(-1),
+    Enter: () => { if (chosen) location.hash = taskHref(chosen); },
+    s: () => { if (chosen?.slack) window.open(chosen.slack, "_blank", "noreferrer"); },
+    "/": () => find.current?.focus(),
+  });
   return (
     <div className="sessions" ref={pane}>
       <div className="sessions-inner">
         <div className="sessions-top">
           <div className="sessions-head">
             <h1>Sessions</h1>
-            <input className="find" type="search" placeholder="Search every task" value={typed} onChange={(e) => setTyped(e.target.value)} aria-label="Search every task" />
+            <input ref={find} className="find" type="search" onKeyDown={(e) => {
+              if (e.key === "ArrowDown" || e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); setSel(rows[0] ? taskKey(rows[0]) : null); }
+              if (e.key === "Escape") e.currentTarget.blur();
+            }} placeholder="Search every task" value={typed} onChange={(e) => setTyped(e.target.value)} aria-label="Search every task" />
             <button type="button" className="btn pri" onClick={() => openNewTask()}>New task</button>
           </div>
           <div className="filters">
@@ -60,7 +80,7 @@ export function Sessions({ filter }: { filter: SessionFilter }) {
         )}
         <div className="slist" role="list" aria-busy={typed.trim() !== query || !poll.data}>
           {rows.map((r) => (
-            <div key={taskKey(r)} role="listitem" className="srow">
+            <div key={taskKey(r)} id={`task-${taskKey(r)}`} role="listitem" className={`srow${taskKey(r) === sel ? " sel" : ""}`} aria-current={taskKey(r) === sel ? "true" : undefined}>
               <span className={`sdot b-${r.bucket}${r.bucket === "running" ? " pulse" : ""}`} aria-hidden />
               <div className="what">
                 <a className="ellipsis opens" href={taskHref(r)} onPointerEnter={() => void prefetchHref(taskHref(r))}>{cleanTitle(r.title)}</a>

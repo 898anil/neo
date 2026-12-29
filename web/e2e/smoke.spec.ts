@@ -202,3 +202,33 @@ test("a session row opens the task, and its thread link opens Slack", async ({ p
   await page.getByRole("listitem").first().click(); // anywhere on the row
   await expect(page).toHaveURL(/#\/agent\/neo\/w5%3Ap1\/s2$/);
 });
+
+test("a run shows its pictures, and they open large", async ({ page }) => {
+  await stubApi(page, []);
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  await page.route("**/api/runs/20261218-120000-abcdef/media**", (r) => r.fulfill({ json: { media: ["one.png", "two.png"].map((name) => ({ key: name, name, type: "image", size: 9, mtime: 1, refs: [name] })) } }));
+  await page.route("**/api/runs/20261218-120000-abcdef/media/*", (r) => r.fulfill({ contentType: "image/png", body: png }));
+  await page.goto("./#/run/20261218-120000-abcdef/log");
+  await page.getByRole("region", { name: "Images and videos" }).getByRole("button", { name: "Open two.png" }).click();
+  await expect(page.getByRole("dialog", { name: "two.png" })).toBeVisible();
+  await page.getByRole("button", { name: "Previous" }).click(); // the first one: the keys must still work
+  await expect(page.getByRole("dialog", { name: "one.png" })).toBeVisible();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("dialog", { name: "two.png" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("the keyboard moves through sessions and opens one", async ({ page }) => {
+  await stubApi(page, []);
+  await page.goto("./#/sessions");
+  await page.getByText("Weekly numbers").waitFor();
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  await expect(page.locator(".srow.sel")).toContainText("Weekly numbers");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/#\/run\/20261218-120000-abcdef/);
+  await page.goBack();
+  await page.keyboard.press("/");
+  await expect(page.getByRole("searchbox")).toBeFocused();
+});
