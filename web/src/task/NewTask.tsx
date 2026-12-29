@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import type { Overview } from "../api/types";
+import { AttachButton, AttachedFiles, DropAnywhere, pasteFiles } from "../attach/Attach";
+import { useAttachments, withFiles } from "../attach/uploads";
 import { routeHref } from "../app/router";
 import { Seg } from "../app/Seg";
 import "./newtask.css";
@@ -27,6 +29,16 @@ const load = (): Choices => {
   try { return JSON.parse(localStorage.getItem(SAVED) || "{}"); } catch { return {}; }
 };
 
+// The folder once you stop typing it: files follow it to its account, not to every letter.
+function useSettled(value: string): string {
+  const [settled, setSettled] = useState(value);
+  useEffect(() => {
+    const t = window.setTimeout(() => setSettled(value), 600);
+    return () => window.clearTimeout(t);
+  }, [value]);
+  return settled;
+}
+
 // Start a task: a live agent in a terminal you can take over, or a run that goes to completion in the
 // background. The same calls as the classic dashboard (/api/live, /api/runs). A teammate's tasks always
 // run in the background in their own account.
@@ -44,6 +56,8 @@ export function NewTask({ overview }: { overview?: Overview }) {
   const [error, setError] = useState<string>();
   const [finding, setFinding] = useState<string>();
   const box = useRef<HTMLTextAreaElement>(null);
+  const settled = useSettled(cwd.trim());
+  const files = useAttachments({ cwd: settled });
 
   useEffect(() => {
     const on = (e: Event) => {
@@ -72,14 +86,14 @@ export function NewTask({ overview }: { overview?: Overview }) {
 
   if (!open) return null;
   const live = owner && how === "live";
-  const ready = !!task.trim() && (!owner || !!cwd.trim()) && !busy;
+  const ready = (!!task.trim() || files.ready.length > 0) && !files.busy && !files.failed && (!files.items.length || settled === cwd.trim()) && (!owner || !!cwd.trim()) && !busy;
   const close = () => { setOpen(false); setBusy(false); };
 
   const start = async () => {
     if (!ready) return;
     setBusy(true);
     setError(undefined);
-    const payload = { engine, prompt: task.trim(), mode: "full", ...(finding ? { finding } : {}), ...(owner ? { cwd: cwd.trim(), branch: where === "branch" } : { branch: false }) };
+    const payload = { engine, prompt: withFiles(task.trim(), files.ready), mode: "full", ...(finding ? { finding } : {}), ...(owner ? { cwd: cwd.trim(), branch: where === "branch" } : { branch: false }) };
     try {
       if (live) {
         const r = await api<{ session: string; pane_id: string }>("/api/live", { method: "POST", json: payload });
@@ -89,6 +103,7 @@ export function NewTask({ overview }: { overview?: Overview }) {
         location.hash = routeHref({ name: "run", id: r.id });
       }
       setTask("");
+      files.clear();
       close();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -104,9 +119,11 @@ export function NewTask({ overview }: { overview?: Overview }) {
         <h2>New task</h2>
         <label className="nt-task">
           <span>Task</span>
-          <textarea ref={box} value={task} rows={4} placeholder="What should the agent do?" onChange={(e) => setTask(e.target.value)}
+          <textarea ref={box} value={task} rows={4} placeholder="What should the agent do?" onChange={(e) => setTask(e.target.value)} onPaste={busy ? undefined : pasteFiles(files)}
             onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void start(); } }} />
         </label>
+        {!busy && <DropAnywhere files={files} modal />}
+        <AttachedFiles files={files} />
         {owner && (
           <label className="nt-folder">
             <span>Folder</span>
@@ -132,9 +149,10 @@ export function NewTask({ overview }: { overview?: Overview }) {
         {owner && !cwd.trim() && <p className="nt-need">{overview ? "Enter the folder to work in." : "Loading your folders…"}</p>}
         {error && <p className="nt-error" role="alert">Couldn't start: {error}</p>}
         <div className="nt-foot">
+          <span className="nt-attach"><AttachButton files={files} disabled={busy} /></span>
           <button type="button" className="btn" onClick={close}>Cancel</button>
           <button type="button" className="btn pri" disabled={!ready} onClick={() => void start()}>
-            {busy ? "Starting…" : "Start task"}
+            {busy ? "Starting…" : files.busy ? "Uploading…" : "Start task"}
           </button>
           <kbd className="nt-kbd">⌘↵</kbd>
         </div>

@@ -17,7 +17,7 @@ const HAPPENING_SHOWN = 6;
 const DAY = 86400;
 
 export function cleanTitle(title: string): string {
-  const t = (title || "").replace(/^(\[[^\]]*\]\s*)+/, "").replace(/\s*\(\d+\)\s*$/, "").trim() || title || "";
+  const t = (title || "").replace(/\s*\[Files attached.*$/s, "").replace(/^(\[[^\]]*\]\s*)+/, "").replace(/\s*\(\d+\)\s*$/, "").trim() || title || "";
   if (t.length <= 60) return t;
   const cut = t.slice(0, 60);
   return `${cut.slice(0, cut.lastIndexOf(" ") > 30 ? cut.lastIndexOf(" ") : 60)}…`;

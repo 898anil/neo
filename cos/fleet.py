@@ -597,6 +597,18 @@ def remote_url(session: str, pane_id: str) -> Optional[str]:
 ACTIONS = ("prompt", "approve", "deny", "interrupt", "keys", "seen", "resend", "close", "rename")
 
 
+def agent_now(session: str, pane_id: str) -> Optional[dict]:
+    """An open agent's row as of this moment, None when its terminal is gone."""
+    try:
+        agent = Herdr(session).get(pane_id)
+    except HerdrError as exc:
+        if "not_found" in str(exc.code or ""):
+            return None
+        raise
+    runs = _run_index()
+    return {**_agent_row(session, agent, runs), "run_id": (runs.get((session, agent.get("name"))) or {}).get("id")}
+
+
 def _drop_cache() -> None:
     with _cache_lock:
         _cache.pop("agents", None)

@@ -16,3 +16,5 @@
 .nt-foot { display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 14px; }
 .nt-kbd { color: var(--faint); font-size: 12px; }
 .nt-need { color: var(--warn); font-size: 13.5px; margin: 6px 0 0; }
+.nt-attach { margin-right: auto; }
+.newtask .attached { margin-bottom: 12px; }

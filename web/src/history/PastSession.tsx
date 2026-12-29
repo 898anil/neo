@@ -35,7 +35,7 @@ export function PastSession({ path }: { path: string }) {
       </div>
       <div className="composer-wrap">
         {sendError && <p className="nt-error" role="alert">Couldn't reopen it: {sendError}</p>}
-        <Composer onSend={resume} placeholder="Continue this conversation (reopens it as a live agent)" />
+        <Composer target={{ here: true }} onSend={resume} placeholder="Continue this conversation (reopens it as a live agent)" />
       </div>
       <aside className="side">
         <div className="facts">

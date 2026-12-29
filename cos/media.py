@@ -254,6 +254,14 @@ def public(row: dict) -> dict:
 # ---------------------------------------------------------------- reading
 
 
+def stop(proc: subprocess.Popen) -> None:
+    """neo-run runs under sudo, as another user, where neo's signal may be refused: closing its pipes ends it too."""
+    try:
+        proc.terminate()
+    except PermissionError:
+        pass
+
+
 def _ask(meta: dict, request: dict, out, timeout: float, limit: int) -> bool:
     """neo-run's media mode in the run's account, its answer written to the file `out`. Never more than limit bytes:
     what runs there is the account's, and this is neo's disk."""
@@ -270,7 +278,7 @@ def _ask(meta: dict, request: dict, out, timeout: float, limit: int) -> bool:
         raise
     finally:
         os.close(read_fd)
-    late = threading.Timer(timeout, proc.terminate)
+    late = threading.Timer(timeout, stop, (proc,))
     late.daemon = True
     late.start()
     try:
@@ -282,12 +290,12 @@ def _ask(meta: dict, request: dict, out, timeout: float, limit: int) -> bool:
         while chunk := proc.stdout.read(1 << 20):
             limit -= len(chunk)
             if limit < 0:
-                proc.terminate()
+                stop(proc)
                 return False
             out.write(chunk)
         return proc.wait(timeout=10) == 0
     except subprocess.TimeoutExpired:
-        proc.kill()
+        stop(proc)
         return False
     finally:
         late.cancel()

@@ -93,6 +93,7 @@ export function App() {
           hints={route.name === "sessions" ? (
             <>
               <span><kbd>J</kbd> <kbd>K</kbd> move</span>
+              <span><kbd>C</kbd> close</span>
               <span><kbd>↵</kbd> open</span>
               <span><kbd>S</kbd> Slack thread</span>
               <span><kbd>/</kbd> search</span>

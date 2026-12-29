@@ -13,7 +13,8 @@ from pathlib import Path
 from typing import Optional
 
 from . import fleet
-from .runner import list_runs
+from .runner import Run, list_runs
+from .store import JsonStore
 
 DAYS = 14  # without a search: tasks touched this recently
 SHOWN = 200
@@ -24,6 +25,87 @@ LIVE_OPEN = ("starting", "running", "waiting", "blocked")
 BY_CONCLUSION = {"needs-you": "needs", "blocked": "needs", "failed": "failed", "waiting": "waiting", "done": "done", "answered": "done"}
 WORDS = {"running": "Working", "needs": "Needs you", "waiting": "Waiting on others", "done": "Done", "stopped": "Stopped", "failed": "Failed"}
 LINE_CHARS = 240
+KEEP_PUT_AWAY = 5000
+_put_away = JsonStore("tasks_put_away.json")  # "<whose list>|<run id>" -> {"turns", "at"}: closed by the person, off their list
+
+
+def _away_key(viewer: Optional[str], run_id: str) -> str:
+    from .people import is_owner
+
+    return f"{'owner' if viewer in (None, fleet.EVERYONE) or is_owner(viewer) else viewer}|{run_id}"
+
+
+def is_put_away(meta: dict, where: str, viewer: Optional[str], marks: dict) -> bool:
+    """Closed by this person, and nothing happened in it since: a new turn brings it back."""
+    mark = marks.get(_away_key(viewer, meta["id"]))
+    return bool(mark) and where != "running" and (meta.get("turns") or 0) == mark.get("turns")
+
+
+def put_away(viewer: Optional[str], run_ids: list[str]) -> None:
+    turns = {_away_key(viewer, i): Run(i).meta().get("turns") or 0 for i in run_ids}
+
+    def put(data: dict) -> None:
+        for key, count in turns.items():
+            data.pop(key, None)
+            data[key] = {"turns": count, "at": time.time()}
+        for old in list(data)[:-KEEP_PUT_AWAY]:
+            del data[old]
+
+    _put_away.update(put)
+
+
+def bring_back(viewer: Optional[str], run_ids: list[str]) -> None:
+    _put_away.update(lambda data: [data.pop(_away_key(viewer, i), None) for i in run_ids])
+
+
+def _may_end(item: dict, now: dict) -> None:
+    """ValueError unless this open agent is still the one the person saw, as they saw it: the list is some seconds old."""
+    same = now.get("run_id") == item["id"] if item.get("id") else not now.get("run_id") and now.get("session_id") == item.get("sid")
+    if not same or (item.get("sid") and now.get("session_id") and now["session_id"] != item["sid"]):
+        raise ValueError("its terminal now runs another session")
+    if not item.get("working"):
+        if now.get("status") in ("working", "unknown"):
+            raise ValueError("it is working")
+        if now.get("status") == "blocked" and item.get("bucket") != "needs":
+            raise ValueError("it has just stopped to ask you something")
+    workspace = str(item["pane"]).split(":")[0]  # closing ends all of it
+    if any(r["session"] == item["session"] and r.get("pane_id") != item["pane"] and str(r.get("pane_id")).split(":")[0] == workspace
+           for r in fleet.agents_checked()[0]):
+        raise ValueError("another agent shares its terminal window; close it there")
+
+
+def close(viewer: Optional[str], items: list[dict]) -> dict:
+    """Close tasks: an agent that is still open is ended with its terminal (the owner's only), and the task leaves the
+    list. -> {"closed": n, "failed": [{key, why}]}
+    items: {"id", "session", "pane", "sid", "bucket"}, as the list gives them, and "working": true when the person was told
+    that it is working. The caller checked whose the ids are."""
+    from . import home
+    from .herdr import HerdrError
+
+    failed, done, agents = [], [], []
+    for item in items:
+        run_id, session, pane = item.get("id"), item.get("session"), item.get("pane")
+        try:
+            if session and pane:
+                now = fleet.agent_now(session, pane)
+                if now is not None:  # else its terminal ended meanwhile
+                    _may_end(item, now)
+                    fleet.act(session, pane, "close")
+            elif run_id:
+                agents = agents or [open_agents()]  # listed once, and only when needed
+                if bucket(Run(run_id).meta(), agents[0]) == "running":
+                    raise ValueError("it is working")
+        except (ValueError, HerdrError) as exc:
+            failed.append({"key": run_id or f"{session}/{pane}", "why": str(exc)})
+            continue
+        done.append(run_id)
+    ids = [i for i in done if i]
+    if ids:
+        put_away(viewer, ids)
+        for run_id in ids:
+            home.close_waiting(f"run:{run_id}")  # nor is it on Home as something to answer
+    fleet._drop_cache()
+    return {"closed": len(done), "failed": failed}
 
 
 def is_task(meta: dict) -> bool:
@@ -112,6 +194,7 @@ def _agent_row(agent: dict, run_row: Optional[dict]) -> dict:
                        "repo": agent.get("repo") or ""}
     if agent.get("renamed"):
         base = {**base, "title": agent["title"]}
+    base = {k: v for k, v in base.items() if k != "closed"}  # it is open again
     return {**base, "session": agent["session"], "pane": agent.get("pane_id"), "sid": agent.get("session_id"), "live": True, "bucket": where,
             "word": WORDS[where], "line": line or _clip(agent.get("last_text")), "at": max(agent.get("last_active") or 0, base.get("at") or 0)}
 
@@ -131,7 +214,7 @@ def _found(words: list[str], *texts) -> bool:
 
 
 def listing(viewer: Optional[str], q: str = "", automatic: bool = False) -> dict:
-    """{"rows": newest activity first, "total": how many there are}. viewer: whose dashboard this is (fleet.owns)."""
+    """{"rows": newest activity first, then those the person closed ("closed": true), "total": how many are not closed}. viewer: whose dashboard this is (fleet.owns)."""
     from .people import is_owner
 
     owner = viewer == fleet.EVERYONE or is_owner(viewer)
@@ -147,9 +230,12 @@ def listing(viewer: Optional[str], q: str = "", automatic: bool = False) -> dict
             return _found(words, meta.get("id"), meta.get("title"), meta.get("prompt"), (meta.get("conclusion") or {}).get("line"), _repo(meta.get("cwd")))
         return touched(meta) >= since or (is_live(meta) and meta.get("status") in LIVE_OPEN)
 
+    marks = _put_away.read()
     by_agent, rows = {}, []
     for meta in list_runs(sys.maxsize, match=wanted):
         row = _run_row(meta if owner else _own_title(meta), agents)
+        if is_put_away(meta, row["bucket"], viewer, marks):
+            row["closed"] = True
         name = (meta.get("herdr_session"), meta.get("herdr_agent"))
         if agents and is_live(meta) and name in agents:
             by_agent[name] = row
@@ -161,4 +247,5 @@ def listing(viewer: Optional[str], q: str = "", automatic: bool = False) -> dict
             rows.append(_agent_row(agent, row))
     rows = [r for r in rows if words or r["live"] or r["at"] >= since]
     rows.sort(key=lambda r: -r["at"])
-    return {"rows": rows[:SHOWN], "total": len(rows)}
+    listed = [r for r in rows if not r.get("closed")]
+    return {"rows": listed[:SHOWN] + [r for r in rows if r.get("closed")][:SHOWN], "total": len(listed)}

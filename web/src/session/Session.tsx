@@ -2,6 +2,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api } from "../api/client";
 
 import { cleanTitle } from "../home/glance";
+import { useUndo } from "../app/Undo";
+import { closeSoon } from "../sessions/closing";
 import { Composer } from "./Composer";
 import { useAgentFeed, useRunFeed, type Feed, type RunMeta } from "./feeds";
 import { Log } from "./Log";
@@ -13,7 +15,7 @@ import { reconcile, type OutboxItem } from "./outbox";
 import { CloseSession, Rename } from "./SessionTools";
 import { isLive, liveRunFor, liveTarget, rememberLive } from "./live";
 import { routeHref, type Route } from "../app/router";
-import type { AgentDetail } from "../api/types";
+import type { AgentDetail, TaskRow } from "../api/types";
 import "./session.css";
 
 type AgentRoute = Extract<Route, { name: "agent" }>;
@@ -66,7 +68,7 @@ function Ended({ runId }: { runId?: string | null }) {
 function Shell(props: {
   title: string; path: string; slack?: string | null; status?: string; facts: [string, React.ReactNode][]; digestKey?: string;
   feed: Feed<unknown>; actions: React.ReactNode; post: (t: string, id: string) => Promise<unknown>; final?: boolean; placeholder: string; locked?: boolean; notice?: React.ReactNode;
-  runId?: string; quick?: boolean;
+  runId?: string; quick?: boolean; cwd?: string;
 }) {
   const { outbox, send, retry } = useOutbox(props.feed.events, props.post, props.feed.refresh, props.final);
   const digest = useDigest(props.digestKey);
@@ -143,7 +145,7 @@ function Shell(props: {
       <div className="composer-wrap">
         {away && <button type="button" className="latest" onClick={latest}>{fresh > 0 ? `${fresh} new below` : "Jump to latest"} ↓</button>}
         {props.notice && <p className="composer-note">{props.notice}</p>}
-        <Composer onSend={send} placeholder={props.placeholder} disabled={props.locked} quick={props.quick && !outbox.length} />
+        <Composer onSend={send} placeholder={props.placeholder} disabled={props.locked} quick={props.quick && !outbox.length} target={{ run: props.runId, cwd: props.cwd }} />
       </div>
       <aside className="side">
         <DigestPanel {...digest} />
@@ -169,10 +171,12 @@ function AgentSession({ route }: { route: AgentRoute }) {
   const feed = useAgentFeed(route.session, route.pane, fast);
   const d: AgentDetail | undefined = feed.meta;
   const base = `/api/agents/${encodeURIComponent(route.session)}/${encodeURIComponent(route.pane)}`;
+  const leave = useLeave();
   const act = (action: string) => api(`${base}/${action}`, { method: "POST", json: {} }).then(feed.refresh);
   if (d && route.sid && d.session_id && d.session_id !== route.sid) return <Ended runId={liveRunFor(routeHref(route))} />; // the pane moved on
   if (feed.gone) return <Ended runId={d?.run_id} />;
   if (!d) return <p className="loading">Opening the session…</p>;
+  const busy = d.status === "working" || d.status === "unknown"; // closing it asks first
   const actions = (
     <>
       {d.status === "blocked" && (
@@ -184,8 +188,7 @@ function AgentSession({ route }: { route: AgentRoute }) {
       {d.status === "working" && <button type="button" className="btn" onClick={() => act("interrupt")}>Stop</button>}
       <Rename title={cleanTitle(d.title || d.name || "")}
         save={(text) => api(`${base}/rename`, { method: "POST", json: { text } }).then(feed.refresh)} />
-      <CloseSession working={d.status === "working"}
-        close={() => api(`${base}/close`, { method: "POST", json: {} }).then(() => { location.hash = "#/sessions"; })} />
+      <CloseSession working={busy} close={() => leave({ id: d.run_id || null, session: route.session, pane: route.pane, sid: d.session_id, live: true, bucket: d.status === "blocked" ? "needs" : "done" }, busy)} />
     </>
   );
   return (
@@ -198,6 +201,7 @@ function AgentSession({ route }: { route: AgentRoute }) {
       actions={actions}
       placeholder="Message the agent"
       runId={d.run_id || undefined}
+      cwd={d.cwd || undefined}
       quick={d.attention === "reply"}
       digestKey={d.session_id ? `agent:${d.session_id}` : undefined}
       post={async (text) => {
@@ -212,11 +216,21 @@ function AgentSession({ route }: { route: AgentRoute }) {
 
 const REOPEN_TRIES = 60; // every 2 seconds
 
+/** Closes this task and goes back to the list; Undo there keeps it. */
+function useLeave() {
+  const { schedule } = useUndo();
+  return (t: Pick<TaskRow, "id" | "live"> & Partial<TaskRow>, working = false) => {
+    closeSoon(schedule, [t as TaskRow], undefined, working);
+    location.hash = "#/sessions";
+  };
+}
+
 function RunSession({ id, log }: { id: string; log?: boolean }) {
   const feed = useRunFeed(id);
   const m: RunMeta | undefined = feed.meta;
   const target = m && !log ? liveTarget(m) : null;
   const [replied, setReplied] = useState(false);
+  const leave = useLeave();
   useEffect(() => { // a reply reopens the conversation as a new run: go there when it exists
     if (!replied) return;
     let tries = 0;
@@ -255,6 +269,7 @@ function RunSession({ id, log }: { id: string; log?: boolean }) {
           {running && <button type="button" className="btn" onClick={() => api(`/api/runs/${encodeURIComponent(id)}/cancel`, { method: "POST", json: {} })}>Stop</button>}
           <Rename required title={cleanTitle(m.title || m.prompt || "")}
             save={(title) => api(`/api/runs/${encodeURIComponent(id)}/rename`, { method: "POST", json: { title } }).then(feed.refresh)} />
+          {!running && !there && <button type="button" className="btn" title="Takes the task off your Sessions list" onClick={() => leave({ id, live: false })}>Close</button>}
         </>
       )}
       runId={id}

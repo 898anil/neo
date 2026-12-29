@@ -551,9 +551,32 @@ def open_media(home: Path, path: str):
     return fd, {"path": real, "size": info.st_size, "mtime": int(info.st_mtime), "type": kind}
 
 
+def save_file(home: Path, where: str, size: int, src, out) -> int:
+    """A file added to a message on the dashboard: exactly size bytes of src, into a new folder of ~/neo-files."""
+    folder, _, name = where.partition("/")
+    if not re.fullmatch(r"[0-9a-f-]{8,40}", folder) or not re.fullmatch(r"\w[\w.-]{0,100}", name) or not 0 < size <= MAX_MEDIA:
+        return 1
+    root = home / "neo-files"
+    root.mkdir(exist_ok=True, mode=0o700)
+    (root / folder).mkdir(mode=0o700)
+    path, left = root / folder / name, size
+    with open(path, "xb") as fh:
+        while left > 0 and (chunk := src.read(min(left, 1 << 20))):
+            fh.write(chunk)
+            left -= len(chunk)
+    if left:
+        path.unlink()
+        (root / folder).rmdir()
+        return 1
+    out.write(str(path).encode())
+    return 0
+
+
 def media(home: Path, request: dict, out) -> int:
     """For the dashboard's run pages: {"look": [paths]} writes which of them may be shown, {"read": path, "size", "mtime"} one's bytes.
-    No engine starts and nothing is written."""
+    {"save": folder/name, "size": n} keeps n bytes of stdin (save_file). No engine starts."""
+    if isinstance(request.get("save"), str) and isinstance(request.get("size"), int):
+        return save_file(home, request["save"], request["size"], sys.stdin.buffer, out)
     if isinstance(request.get("read"), str):
         found = open_media(home, request["read"])
         if not found:

@@ -2,7 +2,7 @@ import type { TaskRow } from "../api/types";
 import { routeHref, type SessionFilter } from "../app/router";
 
 export const FILTER_LABEL: Record<SessionFilter, string> = {
-  all: "All", running: "Running", needs: "Waiting on you", waiting: "Waiting on others", done: "Done", stopped: "Stopped", failed: "Failed",
+  all: "All", running: "Running", needs: "Waiting on you", waiting: "Waiting on others", done: "Done", stopped: "Stopped", failed: "Failed", closed: "Closed",
 };
 const SOURCE: Record<string, string> = { slack: "Slack", schedule: "Scheduled", dashboard: "Dashboard", cli: "Terminal", terminal: "Terminal", a2a: "Another neo" };
 
@@ -24,4 +24,4 @@ export const taskKey = (r: TaskRow) => r.id || `${r.session}/${r.pane}`;
 // Where a task lives: started from Slack, in the shop-api folder, open in a terminal.
 export const taskPlace = (r: TaskRow) => [SOURCE[r.source || ""] || r.source, r.repo, r.live && r.source !== "terminal" ? "live" : ""].filter(Boolean).join(" · ");
 
-export const inFilter = (rows: TaskRow[], filter: SessionFilter) => (filter === "all" ? rows : rows.filter((r) => r.bucket === filter));
+export const inFilter = (rows: TaskRow[], filter: SessionFilter) => rows.filter((r) => (filter === "closed" ? !!r.closed : !r.closed && (filter === "all" || r.bucket === filter)));

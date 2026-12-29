@@ -40,17 +40,15 @@ export function Rename({ title, save, required }: { title: string; save: (name: 
   );
 }
 
-// Closing a live session stops the agent and closes its terminal, so it asks first.
-export function CloseSession({ working, close }: { working?: boolean; close: () => Promise<unknown> }) {
+// Closing a live session stops the agent and closes its terminal. Undo covers an idle one; one that is working asks first.
+export function CloseSession({ working, close }: { working?: boolean; close: () => void }) {
   const [asking, setAsking] = useState(false);
-  const [error, setError] = useState<string>();
-  if (!asking) return <button type="button" className="btn" onClick={() => setAsking(true)}>Close session</button>;
+  if (!asking) return <button type="button" className="btn" onClick={() => (working ? setAsking(true) : close())}>Close session</button>;
   return (
     <span className="confirm" role="group" aria-label="Close this session?">
-      <span>{working ? "It is still working. " : ""}Closing stops the agent and closes its terminal.</span>
-      <button type="button" className="btn danger" onClick={() => close().catch((e) => setError(msg(e)))}>Close it</button>
-      <button type="button" className="btn" onClick={() => { setAsking(false); setError(undefined); }}>Keep it</button>
-      {error && <span className="nt-error" role="alert">Couldn't close: {error}</span>}
+      <span>It is still working. Closing stops the agent and closes its terminal.</span>
+      <button type="button" className="btn danger" onClick={() => close()}>Close it</button>
+      <button type="button" className="btn" onClick={() => setAsking(false)}>Keep it</button>
     </span>
   );
 }

@@ -112,6 +112,7 @@ export function splitThread(body: string): [string, string] {
 }
 
 // "[Files attached to this message; run the command ...:]" and its list are for the agent: you see the files themselves.
+const filesIn = (body: string) => [...(body.split("[Files attached to this message;")[1] || "").matchAll(/^- ([^\n`]+): /gm)].map((m) => m[1]).join(", ");
 export const withoutFileNote = (body: string) => body.replace(/\n*\[Files attached to this message;[^\n]*\]\n(?:- [^\n]*\n?)*/g, "\n").trim();
 
 const Prompt = memo(function Prompt({ e }: { e: BoardEvent }) {
@@ -178,7 +179,8 @@ export function Log({ events, outbox, onRetry, working, older, prepended = 0 }: 
         <div key={o.id} className={`ln you pending ${o.state}`}>
           <span className="ts m">{new Date(o.at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}</span>
           <div className="tx">
-            <span className="who">You</span><Markdown text={o.text} />
+            <span className="who">You</span><Markdown text={withoutFileNote(o.text)} />
+            {filesIn(o.text) && <div className="state m">Attached: {filesIn(o.text)}</div>}
             <div className="state m">
               {o.state === "sending" && "Sending"}
               {o.state === "sent" && (o.final ? "Sent to the Slack thread" : "Sent")}

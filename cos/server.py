@@ -7,6 +7,8 @@ POST /api/home/seen                 the owner looked at the home screen now
 POST /api/home/do                   {key} -> carry out the card's recommendation (its do_it)
 GET  /api/digest?key=run:<id>|agent:<id>  the trace page's visual digest (ready / writing / none)
 POST /api/digest/refresh            {key} -> rebuild the digest now
+POST /api/uploads?name=&run=|cwd=   raw bytes -> {path}: a file added to a message (cos/attachments.py)
+POST /api/tasks/close|reopen        {items: [{id, session, pane, sid}]}: close tasks (cos/tasks.py), or put them back
 POST /api/home/close                {key} -> close a card's ask: a decision, a wait on others, or a stopped-unfinished row (until a newer card)
 POST /api/mentions/<id>/<send|neo|dismiss>   {text} for send: post as the owner in that thread
 POST /api/mentions/check            look for new mentions of the owner now
@@ -444,6 +446,7 @@ def pid_alive(pid: int | None) -> bool:
     return True
 
 
+PAGE_UPLOADS = threading.BoundedSemaphore(4)  # files being added to messages
 LOOP_ACTIONS = {"mute": "muted", "close": "closed", "open": "open"}
 
 
@@ -684,8 +687,9 @@ class Handler(BaseHTTPRequestHandler):
     def _same_origin_json(self) -> bool:
         """Block cross-site POSTs: a web page cannot send application/json without a CORS
         preflight (which this server never approves), and its Origin would not match."""
-        if not (self.headers.get("Content-Type") or "").startswith("application/json"):
-            return False
+        return (self.headers.get("Content-Type") or "").startswith("application/json") and self._same_origin()
+
+    def _same_origin(self) -> bool:
         origin = self.headers.get("Origin")
         if origin is None:
             return True  # non-browser clients (curl, the Slack bot) send no Origin
@@ -1255,6 +1259,76 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(found) if found else self._error(HTTPStatus.NOT_FOUND, "not found")
         return self._error(HTTPStatus.FORBIDDEN, "not on your dashboard")
 
+    def _upload(self):
+        """A file added to a message (cos/attachments.py): raw bytes, ?name= and what the message is for: ?run=, else ?cwd=; ?here=1 for a conversation that is reopened in neo's own account.
+        application/octet-stream, like JSON, is a type another site cannot send here."""
+        from . import accounts, attachments
+
+        person = self._person()
+        if not person and not self._authorized():
+            return self._error(HTTPStatus.FORBIDDEN, "not allowed: use localhost, an allowed Tailscale login, or COS_TOKEN")
+        if self.headers.get("Content-Type") != "application/octet-stream" or not self._same_origin():
+            return self._error(HTTPStatus.FORBIDDEN, "cross-origin or wrong type of request refused")
+        query = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+        if person:
+            run = self._viewers_run(person, query["run"]) if query.get("run") else None
+            if query.get("run") and not run:
+                return None
+            if not accounts.isolated(person):
+                return self._error(HTTPStatus.FORBIDDEN, "files need your own account on this machine")
+            account = accounts.for_user(person)
+            if run and run.meta().get("account") != account:
+                return self._error(HTTPStatus.FORBIDDEN, "this task does not run in your account")
+        else:
+            try:
+                if query.get("here") == "1":
+                    account = None  # as resume starts it
+                elif query.get("run"):
+                    run = self._run_or_404(query["run"])
+                    if not run:
+                        return None
+                    account = run.meta().get("account")
+                else:
+                    account = attachments.account_for(query.get("cwd") or workdir())
+            except ValueError as exc:
+                return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+        length = self.headers.get("Content-Length") or ""
+        size = int(length) if length.isdigit() else 0
+        if not size:
+            return self._error(HTTPStatus.BAD_REQUEST, "that file is empty")
+        if size > attachments.MAX_BYTES:
+            return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, f"files can be up to {attachments.MAX_BYTES // (1024 * 1024)} MB")
+        if not PAGE_UPLOADS.acquire(timeout=30):
+            return self._error(HTTPStatus.SERVICE_UNAVAILABLE, "neo is taking other files right now; try again in a minute")
+        try:
+            path = attachments.save(account, query.get("name") or "", self.rfile, size)
+        except ValueError as exc:
+            return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            log.exception("a file for a message was not saved")
+            return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc)[:200])
+        finally:
+            PAGE_UPLOADS.release()
+        return self._json({"path": path, "name": os.path.basename(path)}, HTTPStatus.CREATED)
+
+    def _tasks_post(self, viewer: str | None, action: str, body: dict):
+        """Close tasks, or put closed ones back on the list. viewer None: the owner, who alone may end live agents."""
+        items = body.get("items")
+        if not isinstance(items, list) or not 0 < len(items) <= 500 or not all(isinstance(i, dict) for i in items):
+            return self._error(HTTPStatus.BAD_REQUEST, "items must be a list of 1 to 500 tasks")
+        for item in items:
+            run_id, live = item.get("id"), item.get("session") or item.get("pane")
+            if live and (viewer or not fleet.valid_target(str(item.get("session")), str(item.get("pane")))):
+                return self._error(HTTPStatus.BAD_REQUEST, "bad agent target")
+            if not run_id and not live:
+                return self._error(HTTPStatus.BAD_REQUEST, "a task needs an id")
+            if run_id and not (self._viewers_run(viewer, str(run_id)) if viewer else self._run_or_404(str(run_id))):
+                return None
+        if action == "reopen":
+            tasks.bring_back(viewer, [i["id"] for i in items if i.get("id")])
+            return self._json({"ok": True})
+        return self._json(tasks.close(viewer, items))
+
     def _person_post(self, user: str, parts: list, body: dict):
         """What a person may change on their own dashboard: their tasks, their watches and findings, their
         settings. Tasks start in their own account with their role (me.start), whatever the request says."""
@@ -1284,6 +1358,8 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     return self._error(HTTPStatus.BAD_REQUEST, str(exc))
             return self._run_action(run, parts[3], body)
+        if parts in (["api", "tasks", "close"], ["api", "tasks", "reopen"]):
+            return self._tasks_post(user, parts[2], body)
         if parts == ["api", "home", "seen"]:
             home.mark_seen(user)
             return self._json({"ok": True})
@@ -1418,6 +1494,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._a2a_upload()
         if urlparse(self.path).path == "/login":
             return self._login()
+        if urlparse(self.path).path == "/api/uploads":
+            return self._upload()
         person = self._person()
         if person:
             if not self._same_origin_json():
@@ -1470,6 +1548,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"results": autonomy.apply_from_dashboard(which, shown), "review": autonomy.view()})
             except ValueError as exc:
                 return self._error(HTTPStatus.CONFLICT, str(exc))
+        if parts in (["api", "tasks", "close"], ["api", "tasks", "reopen"]):
+            return self._tasks_post(None, parts[2], body or {})
         if parts == ["api", "home", "seen"]:
             home.mark_seen()
             return self._json({"ok": True})

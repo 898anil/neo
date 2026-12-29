@@ -75,7 +75,7 @@ test("Sessions filters by status and opens a session with its summary", async ({
   await page.getByRole("link", { name: /^Running/ }).click();
   await expect(page).toHaveURL(/#\/sessions\/running$/);
   await expect(page.getByRole("listitem")).toHaveCount(1);
-  await page.getByRole("listitem").first().click();
+  await page.getByRole("listitem").first().click({ position: { x: 700, y: 12 } });
   await expect(page.getByRole("heading", { name: "Three of six runs graded, all passing" })).toBeVisible();
   await expect(page.locator(".side").getByText("1 of 2 done")).toBeVisible();
   await page.goBack();
@@ -199,7 +199,7 @@ test("a session row opens the task, and its thread link opens Slack", async ({ p
   const [opened] = await Promise.all([page.waitForEvent("popup"), page.getByRole("link", { name: "Open thread" }).first().click()]);
   expect(opened.url()).toBe("https://example.invalid/p1");
   await page.bringToFront();
-  await page.getByRole("listitem").first().click(); // anywhere on the row
+  await page.getByRole("listitem").first().click({ position: { x: 700, y: 12 } }); // on the row, away from its links
   await expect(page).toHaveURL(/#\/agent\/neo\/w5%3Ap1\/s2$/);
 });
 
@@ -231,4 +231,32 @@ test("the keyboard moves through sessions and opens one", async ({ page }) => {
   await page.goBack();
   await page.keyboard.press("/");
   await expect(page.getByRole("searchbox")).toBeFocused();
+});
+
+test("an attached file goes with the message", async ({ page }) => {
+  await stubApi(page, []);
+  let sent = "";
+  await page.route("**/api/uploads**", (r) => r.fulfill({ status: 201, json: { path: "/h/neo-files/1/notes.txt" } }));
+  await page.route("**/api/agents/neo/**/prompt", (r) => { sent = r.request().postDataJSON().text; return r.fulfill({ json: { ok: true } }); });
+  await page.goto("./#/agent/neo/w5%3Ap1/s2");
+  await page.getByTestId("attach-input").setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("hello") });
+  await expect(page.getByRole("list", { name: "Attached files" })).toContainText("notes.txt");
+  const box = page.getByRole("textbox", { name: "Message" });
+  await box.fill("read this");
+  await box.press("Enter");
+  await expect(page.getByText("Attached: notes.txt")).toBeVisible();
+  expect(sent).toContain("/h/neo-files/1/notes.txt");
+});
+
+test("closing a task takes it off the list, and Undo brings it back", async ({ page }) => {
+  const calls: string[] = [];
+  await stubApi(page, calls);
+  await page.goto("./#/sessions");
+  const row = page.getByRole("listitem").filter({ hasText: "Old question" });
+  await row.hover();
+  await row.getByRole("button", { name: "Close Old question" }).click();
+  await expect(row).toHaveCount(0);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(row).toHaveCount(1);
+  expect(calls).not.toContain("POST /api/tasks/close");
 });
