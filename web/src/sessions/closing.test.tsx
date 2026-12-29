@@ -8,7 +8,7 @@ import { Sessions } from "./Sessions";
 const row = (id: string | null, bucket: TaskRow["bucket"], more: Partial<TaskRow> = {}): TaskRow =>
   ({ id, title: `Task ${id}`, bucket, word: bucket, line: "", source: "slack", repo: "", at: 1, live: false, ...more });
 let rows: TaskRow[];
-let posts: { path: string; body: { items: { id: string }[] } }[];
+let posts: { path: string; body: { items: { id: string; pane?: string }[] } }[];
 let refuse: { key: string; why: string }[];
 beforeEach(() => {
   vi.useFakeTimers();
@@ -16,14 +16,15 @@ beforeEach(() => {
   posts = [];
   refuse = [];
   rows = [row("a", "done"), row("b", "done"), row("c", "needs"), row("d", "running"), row("e", "done", { closed: true }),
-    row(null, "done", { title: "By hand", live: true, session: "neo", pane: "w1:p1" })];
+    row(null, "done", { title: "By hand", live: true, session: "neo", pane: "w1:p1" }),
+    row(null, "done", { title: "Left over", live: true, session: "neo", pane: "w2:p1", sid: "s2", by_neo: true })];
   vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
     if (init?.method === "POST") {
       const body = JSON.parse(String(init.body));
       posts.push({ path: String(input), body });
       const out = new Set(refuse.map((f) => f.key));
       const closed = String(input).endsWith("/close");
-      rows = rows.map((r) => (body.items.some((i: { id: string }) => i.id === r.id) && !out.has(r.id!) ? { ...r, closed } : r));
+      rows = rows.map((r) => (body.items.some((i: { id: string; pane?: string }) => (r.id ? i.id === r.id : i.pane === r.pane)) && !out.has(r.id!) ? { ...r, closed } : r));
       return new Response(JSON.stringify({ closed: 1, failed: refuse }));
     }
     return new Response(JSON.stringify({ rows, total: rows.length }));
@@ -56,9 +57,9 @@ it("Undo keeps it", async () => {
 
 it("closes all that are done, but no terminal you opened yourself", async () => {
   await open();
-  fireEvent.click(screen.getByRole("button", { name: "Close all 2 done" }));
+  fireEvent.click(screen.getByRole("button", { name: "Close all 3 done" }));
   await later();
-  expect(posts[0].body.items.map((i) => i.id)).toEqual(["a", "b"]);
+  expect(posts[0].body.items.map((i) => i.id || i.pane)).toEqual(["a", "b", "w2:p1"]);
   expect(screen.getByText("Task c")).toBeInTheDocument();
   expect(screen.getByText("By hand")).toBeInTheDocument();
 });

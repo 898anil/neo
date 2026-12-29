@@ -60,7 +60,10 @@ def bring_back(viewer: Optional[str], run_ids: list[str]) -> None:
 
 def _may_end(item: dict, now: dict) -> None:
     """ValueError unless this open agent is still the one the person saw, as they saw it: the list is some seconds old."""
-    same = now.get("run_id") == item["id"] if item.get("id") else not now.get("run_id") and now.get("session_id") == item.get("sid")
+    if item.get("id"):
+        same = now.get("run_id") == item["id"]
+    else:  # the list knows no task for it: its session tells, or that neither has one
+        same = now.get("session_id") == item.get("sid") and bool(item.get("sid") or not now.get("run_id"))
     if not same or (item.get("sid") and now.get("session_id") and now["session_id"] != item["sid"]):
         raise ValueError("its terminal now runs another session")
     if not item.get("working"):
@@ -192,6 +195,8 @@ def _agent_row(agent: dict, run_row: Optional[dict]) -> dict:
     base = run_row or {"id": None, "title": agent.get("title") or agent.get("name") or agent.get("pane_id"), "source": "terminal",
                        "kind": None, "cost": None, "slack": agent.get("slack_thread") if isinstance(agent.get("slack_thread"), str) else None,
                        "repo": agent.get("repo") or ""}
+    if not run_row and agent.get("run_id"):
+        base["by_neo"] = True  # neo started it, for a run that is not on the list: a conversation that went on elsewhere
     if agent.get("renamed"):
         base = {**base, "title": agent["title"]}
     base = {k: v for k, v in base.items() if k != "closed"}  # it is open again

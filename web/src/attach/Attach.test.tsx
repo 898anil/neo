@@ -1,5 +1,6 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { Composer } from "../session/Composer";
+import { cleanTitle } from "../home/glance";
 import { withoutFileNote } from "../session/Log";
 import { named, withFiles } from "./uploads";
 
@@ -89,6 +90,8 @@ it("sends two files at a time", async () => {
 });
 
 it("names and the note", () => {
+  expect(cleanTitle("Fix it [Files attached to this me")).toBe("Fix it");
+  expect(cleanTitle("[Files attached to this message; run")).toBe("Attached files");
   expect(named(png("image.png"), [], new Date(2026, 0, 1, 9, 5, 7))).toBe("pasted-090507.png");
   expect(named(png("cat.png"), ["cat.png", "cat-2.png"])).toBe("cat-3.png");
   expect(named(png("cat.png"))).toBe("cat.png");

@@ -195,7 +195,7 @@ class CloseTest(Base):
             self.assertEqual(len(tasks.close(None, [{"session": "neo", "pane": "w1:p1", "sid": "old"}])["failed"]), 1)
         act.assert_not_called()
         a = self.run_(runtime="herdr", status="waiting")
-        for now, item in (({"run_id": "another"}, {"id": a}), ({"run_id": None}, {"id": a}), ({"run_id": a}, {}), ({"session_id": None}, {"sid": "s1"})):
+        for now, item in (({"run_id": "another"}, {"id": a}), ({"run_id": None}, {"id": a}), ({"run_id": a, "session_id": "new"}, {"sid": "s1"}), ({"run_id": a, "session_id": None}, {}), ({"session_id": None}, {"sid": "s1"})):
             with patch.object(fleet, "agent_now", return_value={**self.AGENT, **now}), patch.object(fleet, "act") as act:
                 self.assertEqual(tasks.close(None, [{"session": "neo", "pane": "w1:p1", "sid": None, **item}])["closed"], 0, (now, item))
             act.assert_not_called()
@@ -207,6 +207,16 @@ class CloseTest(Base):
         a = self.run_(runtime="herdr", status="running", herdr_session="neo", herdr_agent="gone")
         self.assertEqual(self.rows()[0]["bucket"], "failed")
         self.assertEqual(tasks.close(None, [{"id": a}])["closed"], 1)
+
+    def test_an_open_agent_whose_conversation_went_on_elsewhere_can_be_closed(self):
+        a = self.run_(runtime="herdr", status="waiting", continued_by="x", herdr_session="neo", herdr_agent="a1")
+        agent = {**self.AGENT, "run_id": a}
+        with patch.object(fleet, "agents_checked", return_value=([agent], True)), patch.object(fleet, "agent_now", return_value=agent), \
+                patch.object(fleet, "act") as act:
+            row = self.rows()[0]
+            self.assertEqual((row["id"], row["by_neo"]), (None, True))
+            self.assertEqual(tasks.close(None, [row])["closed"], 1)
+        act.assert_called_once()
 
     def test_an_agent_that_shares_its_window_is_not_closed(self):
         near = [{**self.AGENT, "pane_id": p} for p in ("w1:p1", "w1:p2")]

@@ -15,7 +15,7 @@ export const hide = (keys: string[]) => set(new Set([...leaving, ...keys]));
 export const show = (keys: string[]) => set(new Set([...leaving].filter((k) => !keys.includes(k))));
 
 // Opened by hand in a terminal, not by Neo: closed one at a time, never with "close all".
-export const byHand = (r: TaskRow) => !r.id;
+export const byHand = (r: TaskRow) => !r.id && !r.by_neo;
 export const closable = (r: TaskRow) => !r.closed && r.bucket !== "running";
 const item = (r: TaskRow): Item => ({ id: r.id, ...(r.live ? { session: r.session, pane: r.pane, sid: r.sid, bucket: r.bucket } : {}) });
 
