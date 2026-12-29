@@ -15,3 +15,7 @@
 .past .s, .past .hit { grid-column: 2 / 4; color: var(--faint); font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .past .hit { color: var(--mute); }
 .history .more { margin-top: 14px; }
+@media (max-width: 720px) {
+  .history { padding: 16px 16px 32px; } .history .bar { flex-wrap: wrap; }
+  .past .t { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
+}

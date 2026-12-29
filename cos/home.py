@@ -12,7 +12,7 @@ import time
 from typing import Callable, Optional
 from urllib.parse import quote
 
-from . import conclusion, fleet
+from . import conclusion, fleet, progress
 from .loops import STAGE_LABELS, STAGES
 
 DECIDE_ATTENTION = {"approve", "reply", "stuck", "failed"}
@@ -272,6 +272,16 @@ def annotate(overview: dict, cards_by_key: dict, seen: Callable[[str], float]) -
                       for t in overview.get("tasks", [])]}
 
 
+def _doing_line(it: dict) -> str:
+    """What a working task is on right now, in one line."""
+    if it["kind"] == "agent":
+        return (it.get("doing") or {}).get("line", "")
+    # Work for a colleague's neo quotes that person; the Sessions list keeps it out too (tasks._own_title).
+    if it.get("status") != "running" or str(it.get("run_kind") or "").startswith("a2a"):
+        return ""
+    return progress.line_of(it.get("run_id"))
+
+
 def build(overview: dict, loops_rows: list[dict], cards_by_key: dict, since: float, now: float,
           seen: Optional[Callable[[str], float]] = None, mentions: Optional[list] = None,
           traces: Optional[dict] = None) -> dict:
@@ -283,13 +293,13 @@ def build(overview: dict, loops_rows: list[dict], cards_by_key: dict, since: flo
         items.append({"key": fleet._seen_key(row), "kind": "agent", "title": row.get("title") or row.get("name"),
                       "href": _agent_href(row), "at": row.get("last_active") or 0, "attention": row.get("attention"),
                       "reason": row.get("reason", ""), "session": row["session"], "pane_id": row["pane_id"],
-                      "repo": row.get("repo", ""), "last_text": row.get("last_text") or "", "prompts": row.get("prompts"),
+                      "repo": row.get("repo", ""), "last_text": row.get("last_text") or "", "doing": row.get("doing"), "prompts": row.get("prompts"),
                       "now": now})
     for t in overview.get("tasks", []):
         items.append({"key": f"run:{t['id']}", "kind": "run", "title": t.get("title") or t["id"],
                       "href": f"#/run/{t['id']}", "at": _run_time(t), "status": t.get("status"),
                       "attention": t.get("attention") or ("working" if t.get("status") == "running" else None),
-                      "reason": t.get("reason", ""), "run_id": t["id"], "source": t.get("source"),
+                      "reason": t.get("reason", ""), "run_id": t["id"], "source": t.get("source"), "run_kind": t.get("kind"),
                       "conclusion": t.get("conclusion")})
     for it in items:
         it["card"] = cards_by_key.get(it["key"])
@@ -309,7 +319,7 @@ def build(overview: dict, loops_rows: list[dict], cards_by_key: dict, since: flo
         elif needs == "others":
             others.append({**it, "line": card.get("needs_you") or said or it["reason"], "recommend": card.get("recommend", ""), "topic": card.get("topic", "")})
         elif needs == "working":
-            in_flight.append({**it, "line": _first_line(it.get("last_text")) or "Working"})
+            in_flight.append({**it, "line": _doing_line(it) or _first_line(it.get("last_text")) or "Working"})
         elif needs == "unfinished":
             # A Status line that said failed put it here; the card's own result could still say "worked".
             unfinished.append({**it, "result": "failed" if (status_of(it) or {}).get("state") == "failed" else card.get("result"),

@@ -19,7 +19,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import conclusion
+from . import conclusion, progress
 from .events import TRANSCRIPT_NORMALIZERS
 from .config import OWNER_MESSAGE_MARK, THREAD_CONTEXT_HEAD
 from .herdr import Herdr, HerdrError, agent_session_id
@@ -37,6 +37,7 @@ _cache: dict[str, tuple[float, object]] = {}
 _cache_lock = threading.Lock()
 _transcripts: dict[str, Optional[str]] = {}
 _rc_urls: dict[str, str] = {}
+_doing: dict[str, dict] = {}  # path -> what it is on right now (cos/progress.py), read together with the last text
 _last_text: dict[str, tuple[float, str, bool, int]] = {}  # path -> (mtime, last text, turn completed, prompts seen)
 LAST_TEXT_BYTES = 400_000
 
@@ -139,6 +140,7 @@ def _agent_row(session: str, agent: dict, runs: dict) -> dict:
         "session_id": session_id,
         "last_active": last_active,
         "last_text": last_text,
+        "doing": _doing.get(str(transcript), {}) if status == "working" else {},
         # herdr says "idle", but an agent whose last words are a question is waiting on you.
         "asks": status in ("idle", "done") and asks_owner(last_text),
         "remote_url": _rc_urls.get(f"{session}/{agent.get('pane_id')}") or (run or {}).get("remote_url"),
@@ -353,7 +355,9 @@ def _last_text_for(engine: str, path: Path, mtime: float) -> tuple[str, bool]:
         return hit[1], hit[2], hit[3]
     last, done, prompts = "", False, 0
     try:
-        for event in _tail_events(engine, path, 60, LAST_TEXT_BYTES):
+        events = _tail_events(engine, path, 60, LAST_TEXT_BYTES)
+        _doing[key] = progress.of_events(events)
+        for event in events:
             if event["kind"] == "prompt":
                 done = False
                 prompts += 1
@@ -595,6 +599,18 @@ def remote_url(session: str, pane_id: str) -> Optional[str]:
 
 
 ACTIONS = ("prompt", "approve", "deny", "interrupt", "keys", "seen", "resend", "close", "rename")
+
+
+def agent_now(session: str, pane_id: str) -> Optional[dict]:
+    """An open agent's row as of this moment, None when its terminal is gone."""
+    try:
+        agent = Herdr(session).get(pane_id)
+    except HerdrError as exc:
+        if "not_found" in str(exc.code or ""):
+            return None
+        raise
+    runs = _run_index()
+    return {**_agent_row(session, agent, runs), "run_id": (runs.get((session, agent.get("name"))) or {}).get("id")}
 
 
 def _drop_cache() -> None:

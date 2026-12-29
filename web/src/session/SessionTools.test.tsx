@@ -41,8 +41,15 @@ it("shows why a rename failed and keeps the box open", async () => {
   expect(screen.getByLabelText("Name")).toBeInTheDocument();
 });
 
-it("asks before closing a session, and warns when it is still working", async () => {
-  const close = vi.fn(() => Promise.resolve());
+it("an idle session closes at once", () => {
+  const close = vi.fn();
+  render(<CloseSession close={close} />);
+  fireEvent.click(screen.getByRole("button", { name: "Close session" }));
+  expect(close).toHaveBeenCalledOnce();
+});
+
+it("asks before closing a session that is still working", async () => {
+  const close = vi.fn();
   render(<CloseSession working close={close} />);
   fireEvent.click(screen.getByRole("button", { name: "Close session" }));
   expect(screen.getByText(/still working/)).toBeInTheDocument();

@@ -2,7 +2,7 @@
    scrolls on its own, chrome is not selectable, and controls answer the press at once. */
 html, body { overflow: hidden; overscroll-behavior: none; }
 body { -webkit-tap-highlight-color: transparent; text-rendering: optimizeLegibility; }
-.main, .glance, .convo, .plist, .doc, .side, .facts, [cmdk-list] {
+.main, .glance, .convo, .plist, .doc, .item-main, .item-side, .session .side, .facts, [cmdk-list] {
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--faint) 55%, transparent) transparent;

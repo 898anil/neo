@@ -24,7 +24,7 @@ export type Home = {
 };
 export type AgentRow = {
   session: string; pane_id: string; session_id?: string; title?: string; name?: string; status: string;
-  last_text?: string; repo?: string; cwd?: string; engine?: string; last_active?: number; run_id?: string | null;
+  last_text?: string; repo?: string; cwd?: string; engine?: string; last_active?: number; run_id?: string | null; attention?: string;
 };
 export type RunRow = {
   id: string; title?: string; prompt?: string; status?: string; created_at?: number | string; updated_at?: number | string; cost_usd?: number;
@@ -34,7 +34,8 @@ export type RunRow = {
 export type TaskRow = {
   id: string | null; title: string; bucket: "running" | "needs" | "waiting" | "done" | "stopped" | "failed"; word: string; line: string;
   source?: string | null; kind?: string | null; repo?: string; cost?: number | null; slack?: string | null; at: number; live: boolean;
-  session?: string; pane?: string; sid?: string | null;
+  doing?: { line: string; said: string; step: string; step_at?: string | null } | null; // cos/progress.py, while it runs
+  session?: string; pane?: string; sid?: string | null; closed?: boolean; by_neo?: boolean; // closed: you took it off your list; by_neo: no id, but Neo started it
 };
 export type TaskList = { rows: TaskRow[]; total: number };
 type Tone = "ok" | "new" | "changed" | "broken" | "unsure" | "neutral";
@@ -60,7 +61,7 @@ export type Overview = {
 };
 export type BoardEvent = { kind: string; title?: string; body?: string; ts?: number | string; data?: unknown };
 export type AgentDetail = AgentRow & {
-  events: BoardEvent[]; events_from?: number; card?: Card | null; card_key?: string; slack_thread?: string | null;
+  events: BoardEvent[]; events_from?: number; card?: Card | null; card_key?: string; slack_url?: string | null;
 };
 export type Notifications = { paused: boolean; until?: number | "forever" | null; text: string };
 export type SettingsData = { default_engine: string; notifications?: Notifications };

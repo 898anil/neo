@@ -1,5 +1,6 @@
 """The owner's Slack tasks start as live agents; a closed or lost one reopens its conversation; a failed start still runs the task."""
 
+import asyncio
 import json
 import os
 import sys
@@ -106,6 +107,16 @@ class MentionTest(unittest.IsolatedAsyncioTestCase):
         self.start.return_value = None
         await self.say()
         self.headless.assert_not_awaited()
+
+    async def test_a_reply_from_the_dashboard_is_taken_up_in_the_thread(self):
+        await sessions.set_thread("1.0", {"run_id": "r1", "runtime": "herdr", "user": OWNER, "role": "full"})
+        with patch.object(app, "live_for", AsyncMock(return_value=None)):  # it was closed
+            await app.reply_from_dashboard(self.client, {"slack_channel": "D1", "slack_thread": "1.0", "slack_user": OWNER}, "go on\nwith it")
+            await asyncio.gather(*app.DASHBOARD_REPLIES)
+        said = self.client.chat_postMessage.await_args_list[0].kwargs
+        self.assertEqual((said["thread_ts"], said["text"]), ("1.0", f"<@{OWNER}> from the dashboard:\n> go on\n> with it"))
+        self.start.assert_awaited_once()
+        self.assertEqual(self.start.await_args.kwargs["entry"]["run_id"], "r1")
 
     async def test_headless_is_honoured_in_an_open_live_thread(self):
         await sessions.set_thread("1.0", {"run_id": "r1", "runtime": "herdr", "user": OWNER, "role": "full"})

@@ -75,7 +75,7 @@ test("Sessions filters by status and opens a session with its summary", async ({
   await page.getByRole("link", { name: /^Running/ }).click();
   await expect(page).toHaveURL(/#\/sessions\/running$/);
   await expect(page.getByRole("listitem")).toHaveCount(1);
-  await page.getByRole("listitem").first().click();
+  await page.getByRole("listitem").first().click({ position: { x: 700, y: 12 } });
   await expect(page.getByRole("heading", { name: "Three of six runs graded, all passing" })).toBeVisible();
   await expect(page.locator(".side").getByText("1 of 2 done")).toBeVisible();
   await page.goBack();
@@ -199,6 +199,112 @@ test("a session row opens the task, and its thread link opens Slack", async ({ p
   const [opened] = await Promise.all([page.waitForEvent("popup"), page.getByRole("link", { name: "Open thread" }).first().click()]);
   expect(opened.url()).toBe("https://example.invalid/p1");
   await page.bringToFront();
-  await page.getByRole("listitem").first().click(); // anywhere on the row
+  await page.getByRole("listitem").first().click({ position: { x: 700, y: 12 } }); // on the row, away from its links
   await expect(page).toHaveURL(/#\/agent\/neo\/w5%3Ap1\/s2$/);
+});
+
+test("a run shows its pictures, and they open large", async ({ page }) => {
+  await stubApi(page, []);
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
+  await page.route("**/api/runs/20261218-120000-abcdef/media**", (r) => r.fulfill({ json: { media: ["one.png", "two.png"].map((name) => ({ key: name, name, type: "image", size: 9, mtime: 1, refs: [name] })) } }));
+  await page.route("**/api/runs/20261218-120000-abcdef/media/*", (r) => r.fulfill({ contentType: "image/png", body: png }));
+  await page.goto("./#/run/20261218-120000-abcdef/log");
+  await page.getByRole("region", { name: "Images and videos" }).getByRole("button", { name: "Open two.png" }).click();
+  await expect(page.getByRole("dialog", { name: "two.png" })).toBeVisible();
+  await page.getByRole("button", { name: "Previous" }).click(); // the first one: the keys must still work
+  await expect(page.getByRole("dialog", { name: "one.png" })).toBeVisible();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("dialog", { name: "two.png" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("the keyboard moves through sessions and opens one", async ({ page }) => {
+  await stubApi(page, []);
+  await page.goto("./#/sessions");
+  await page.getByText("Weekly numbers").waitFor();
+  await page.keyboard.press("j");
+  await page.keyboard.press("j");
+  await expect(page.locator(".srow.sel")).toContainText("Weekly numbers");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/#\/run\/20261218-120000-abcdef/);
+  await page.goBack();
+  await page.keyboard.press("/");
+  await expect(page.getByRole("searchbox")).toBeFocused();
+});
+
+test("an attached file goes with the message", async ({ page }) => {
+  await stubApi(page, []);
+  let sent = "";
+  await page.route("**/api/uploads**", (r) => r.fulfill({ status: 201, json: { path: "/h/neo-files/1/notes.txt" } }));
+  await page.route("**/api/agents/neo/**/prompt", (r) => { sent = r.request().postDataJSON().text; return r.fulfill({ json: { ok: true } }); });
+  await page.goto("./#/agent/neo/w5%3Ap1/s2");
+  await page.getByTestId("attach-input").setInputFiles({ name: "notes.txt", mimeType: "text/plain", buffer: Buffer.from("hello") });
+  await expect(page.getByRole("list", { name: "Attached files" })).toContainText("notes.txt");
+  const box = page.getByRole("textbox", { name: "Message" });
+  await box.fill("read this");
+  await box.press("Enter");
+  await expect(page.getByText("Attached: notes.txt")).toBeVisible();
+  expect(sent).toContain("/h/neo-files/1/notes.txt");
+});
+
+test("closing a task takes it off the list, and Undo brings it back", async ({ page }) => {
+  const calls: string[] = [];
+  await stubApi(page, calls);
+  await page.goto("./#/sessions");
+  const row = page.getByRole("listitem").filter({ hasText: "Old question" });
+  await row.hover();
+  await row.getByRole("button", { name: "Close Old question" }).click();
+  await expect(row).toHaveCount(0);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(row).toHaveCount(1);
+  expect(calls).not.toContain("POST /api/tasks/close");
+});
+
+test("on a phone every page is one tap away and a row opens to its status", async ({ page }) => {
+  await stubApi(page, []);
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto("./#/sessions");
+  const inside = async (name: string) => {
+    const box = await page.getByRole("navigation", { name: "Pages" }).getByRole("link", { name, exact: true }).boundingBox();
+    expect(box!.x).toBeGreaterThanOrEqual(0);
+    expect(box!.x + box!.width).toBeLessThanOrEqual(360);
+    expect(box!.height).toBeGreaterThanOrEqual(40);
+  };
+  for (const name of ["Home", "Sessions", "Watches", "PRs", "History", "Memory", "Settings"]) await inside(name);
+  await expect(page.getByRole("button", { name: "New task" }).first()).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: "Latest status of Weekly numbers" }).click();
+  const panel = page.getByRole("region", { name: "Latest status" });
+  await expect(panel.getByRole("link", { name: "Open the task" })).toBeVisible();
+  await expect(page).toHaveURL(/#\/sessions$/); // the row's own link stays under the button
+  expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+});
+
+test("an item uses the room it has", async ({ page }) => {
+  await stubApi(page, []);
+  await page.setViewportSize({ width: 1500, height: 850 });
+  await page.goto("./#/item/run%3Aa");
+  const text = await page.locator(".doc").boundingBox();
+  const side = await page.locator(".item-side").boundingBox();
+  expect(text!.x).toBeLessThan(310); // right beside the list
+  expect(text!.width).toBeGreaterThan(700);
+  expect(side!.x).toBeGreaterThanOrEqual(text!.x + text!.width - 1);
+});
+
+test("the next item does not show the last one's summary", async ({ page }) => {
+  await stubApi(page, []);
+  await page.goto("./#/item/run%3Aa");
+  const summary = page.locator(".item-side .digest");
+  await expect(summary).toBeVisible();
+  await page.route("**/api/digest*", () => {}); // the next one's never answers
+  await page.keyboard.press("j");
+  await expect(page).toHaveURL(/agent%3As1$/);
+  await expect(summary).toHaveCount(0);
+});
+
+test("titles keep their room on a tablet", async ({ page }) => {
+  await stubApi(page, []);
+  await page.setViewportSize({ width: 768, height: 1000 });
+  await page.goto("./#/sessions");
+  expect((await page.locator(".srow .what").first().boundingBox())!.width).toBeGreaterThan(200);
 });

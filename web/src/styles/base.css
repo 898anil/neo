@@ -30,7 +30,6 @@ kbd { font: 12px var(--mono); color: var(--mute); border: 1px solid var(--rule);
 @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.25; } }
 .pulse { animation: pulse 1.6s ease-in-out infinite; }
 @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } * { transition: none !important; } }
-@media (max-width: 720px) { .gofield { min-width: 0; } .gofield span { display: none; } .statusbar .hints { display: none; } }
 .loading { color: var(--mute); padding: 34px 44px; margin: 0; }
 .main { overflow: auto; background: var(--pane); }
 .brand { color: var(--acc); font-weight: 700; font-size: 16px; letter-spacing: -0.02em; user-select: none; }
@@ -47,3 +46,22 @@ kbd { font: 12px var(--mono); color: var(--mute); border: 1px solid var(--rule);
 .seg button + button { border-left: 1px solid var(--rule); }
 .seg button.on { background: var(--acc-soft); color: var(--selink); font-weight: 600; }
 .seg button:focus-visible { outline: 2px solid var(--acc); outline-offset: -2px; }
+
+/* A phone: the pages move to a bar at the thumb, and what is left of the top bar fits. */
+@media (hover: none) { kbd { display: none; } }
+@media (max-width: 720px) {
+  .app { --bar: calc(52px + env(safe-area-inset-bottom)); padding: env(safe-area-inset-top) 0 var(--bar); }
+  .titlebar { height: 50px; gap: 10px; }
+  .tabs { position: fixed; inset: auto 0 0; z-index: 40; height: var(--bar); padding: 0 4px env(safe-area-inset-bottom); gap: 0; background: var(--paper); border-top: 1px solid var(--rule); }
+  .tabs a { flex: 1 1 0; min-width: 0; display: grid; place-items: center; padding: 0; margin: 4px 0; font-size: 11.5px; }
+  .btn { min-height: 40px; }
+  .newtask-btn { height: 40px; }
+  .gofield { min-width: 0; height: 40px; padding: 0 12px; }
+  .gofield span { max-width: 30vw; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .gofield kbd, .statusbar .hints { display: none; }
+  .app:not(.offline) .statusbar { display: none; }
+  .loading { padding: 24px 16px; }
+  .seg button { padding: 10px 12px; }
+  /* Under 16px an iPhone zooms the page in when you tap a field, and leaves it there. */
+  input:not([type="checkbox"]), textarea, select, .palette [cmdk-input], .composer textarea { font-size: 16px !important; }
+}

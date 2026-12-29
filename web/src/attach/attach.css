@@ -1,0 +1,17 @@
+.attached { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.composer-wrap .attached { max-width: 756px; margin-left: 54px; }
+.attached li { position: relative; display: flex; align-items: center; gap: 8px; max-width: 260px; padding: 5px 6px 5px 5px; border: 1px solid var(--rule); border-radius: 8px; background: var(--well); overflow: hidden; }
+.attached li.failed { border-color: var(--err); max-width: 100%; }
+.attached img, .attached .ext { width: 40px; height: 40px; border-radius: 5px; object-fit: cover; flex: none; }
+.attached .ext { display: grid; place-items: center; background: var(--pane); color: var(--mute); font: 11.5px var(--mono); text-transform: uppercase; }
+.attached .nm { min-width: 0; display: flex; flex-direction: column; font-size: 14px; line-height: 1.35; color: var(--ink); }
+.attached .size { color: var(--mute); font-size: 13px; }
+.attached .failed .size { color: var(--err); }
+.attached .rm { all: unset; cursor: pointer; width: 22px; height: 22px; flex: none; text-align: center; line-height: 20px; border-radius: 5px; color: var(--mute); font-size: 17px; }
+.attached .rm:hover { background: var(--sel); color: var(--ink); }
+.attached .rm:focus-visible { outline: 2px solid var(--info); }
+.attached .bar { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--info); transition: width 0.15s; }
+.attach { display: inline-flex; align-items: center; gap: 5px; }
+.dropzone { position: fixed; inset: 10px; z-index: 90; display: grid; place-items: center; border: 2px dashed var(--info); border-radius: 12px; background: color-mix(in srgb, var(--pane) 88%, transparent); color: var(--ink); font-size: 20px; font-weight: 600; pointer-events: none; }
+@media (max-width: 900px) { .composer-wrap .attached { margin-left: 0; } }
+@media (max-width: 560px) { .composer .attach { font-size: 0; gap: 0; } }

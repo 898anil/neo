@@ -77,7 +77,8 @@ export function DigestView({ data: d }: { data: DigestData }) {
 // Kept across screens, so going back to a session shows its summary at once.
 const memo = new Map<string, DigestStatus>();
 
-export function useDigest(key?: string) {
+// `waitMs`: ask only after staying this long. Asking can start a new summary, so stepping past ten items must not start ten.
+export function useDigest(key?: string, waitMs = 0) {
   const [state, setState] = useState<DigestStatus | undefined>(() => (key ? memo.get(key) : undefined));
   const [tick, setTick] = useState(0);
   useEffect(() => {
@@ -95,9 +96,10 @@ export function useDigest(key?: string) {
         if (alive) timer = window.setTimeout(load, 30000);
       }
     };
-    void load();
+    if (waitMs) timer = window.setTimeout(load, waitMs);
+    else void load();
     return () => { alive = false; window.clearTimeout(timer); };
-  }, [key, tick]);
+  }, [key, tick, waitMs]);
   const refresh = useCallback(async () => {
     if (!key) return;
     setState((s) => ({ ...(s || { status: "writing" }), writing: true }));

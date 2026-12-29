@@ -90,19 +90,25 @@ def find_channel(name: str, token: str) -> Optional[str]:
     return None
 
 
-def file(channel: Optional[str], file_id: str, token: Optional[str] = None) -> tuple[str, bytes]:
+def file(channel: Optional[str], file_id: str, token: Optional[str] = None, limit: int = MAX_FILE_BYTES, out=None) -> tuple[str, bytes]:
     """(name, bytes) of a file. With neo's bot, only one shared in this conversation; with the person's own
-    token, any file Slack lets them open."""
+    token, any file Slack lets them open. out: a file to write it to, piece by piece, instead of returning it."""
     info = _api("files.info", token, file=file_id)["file"]
     shared = set(info.get("channels") or []) | set(info.get("groups") or []) | set(info.get("ims") or [])
     shared |= set(((info.get("shares") or {}).get("public") or {}).keys()) | set(((info.get("shares") or {}).get("private") or {}).keys())
     if not token and channel not in shared:
         raise PermissionError("that file wasn't shared in this conversation (say \"connect my slack\" for Claude connector instructions)")
-    if int(info.get("size") or 0) > MAX_FILE_BYTES:
-        raise ValueError("that file is over 20 MB")
+    if int(info.get("size") or 0) > limit:
+        raise ValueError(f"that file is over {limit // (1024 * 1024)} MB")
     url = info.get("url_private_download") or info.get("url_private")
     req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token or TOKEN}"})
-    return info.get("name") or file_id, urllib.request.urlopen(req, timeout=60).read(MAX_FILE_BYTES + 1)[:MAX_FILE_BYTES]
+    with urllib.request.urlopen(req, timeout=60) as resp:
+        if out is None:
+            return info.get("name") or file_id, resp.read(limit + 1)[:limit]
+        while limit > 0 and (chunk := resp.read(min(limit, 1 << 20))):
+            out.write(chunk)
+            limit -= len(chunk)
+    return info.get("name") or file_id, b""
 
 
 def _post(method: str, token: Optional[str] = None, **params) -> dict:

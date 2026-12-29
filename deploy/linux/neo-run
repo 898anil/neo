@@ -54,6 +54,7 @@ import time
 from pathlib import Path
 
 ENGINES = ("claude", "codex")
+MAX_MEDIA = 300 * 1024 * 1024  # a picture or video shown on a run's page
 SIGN_INS = {  # other tools only sign the account in or out, exactly as neo asks (cos/logins.py ARGV)
     "gh": (("auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web"),
            ("auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web", "--scopes", "workflow"),
@@ -501,6 +502,104 @@ def read_regular(path, offset: int, size: int):
         os.close(fd)
 
 
+def media_type(head: bytes):
+    """What a picture or video is, from its first bytes; None for anything else (cos/media.py sniff)."""
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if head[:4] == b"RIFF" and head[8:12] == b"WEBP":
+        return "image/webp"
+    if head.startswith(b"\x1aE\xdf\xa3"):
+        return "video/webm"
+    if head[4:8] == b"ftyp":
+        brand = head[8:12]
+        if brand in (b"avif", b"avis"):
+            return "image/avif"
+        if brand in (b"heic", b"heix", b"mif1", b"msf1", b"hevc"):
+            return None
+        return "video/quicktime" if brand == b"qt  " else "video/mp4"
+    return None
+
+
+def open_media(home: Path, path: str):
+    """(fd, {path, size, mtime, type}) of a picture or video in this home and in no hidden folder; None for the rest.
+    The same rules as cos/media.py look()."""
+    real = os.path.realpath(home / path[2:] if path.startswith("~/") else path)
+    root = os.path.realpath(home)
+    if not real.startswith(root + os.sep):
+        return None
+    inside = os.path.relpath(real, root).split(os.sep)
+    if inside[:2] == [".cache", "tmp"]:  # TMPDIR, below
+        inside = inside[2:]
+    if any(part.startswith(".") for part in inside):
+        return None
+    try:
+        fd = os.open(real, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    try:
+        info = os.fstat(fd)
+        kind = media_type(os.pread(fd, 32, 0)) if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_MEDIA else None
+    except OSError:
+        kind = None
+    if not kind:
+        os.close(fd)
+        return None
+    return fd, {"path": real, "size": info.st_size, "mtime": int(info.st_mtime), "type": kind}
+
+
+def save_file(home: Path, where: str, size: int, src, out) -> int:
+    """A file added to a message on the dashboard: exactly size bytes of src, into a new folder of ~/neo-files."""
+    folder, _, name = where.partition("/")
+    if not re.fullmatch(r"[0-9a-f-]{8,40}", folder) or not re.fullmatch(r"\w[\w.-]{0,100}", name) or not 0 < size <= MAX_MEDIA:
+        return 1
+    root = home / "neo-files"
+    root.mkdir(exist_ok=True, mode=0o700)
+    (root / folder).mkdir(mode=0o700)
+    path, left = root / folder / name, size
+    with open(path, "xb") as fh:
+        while left > 0 and (chunk := src.read(min(left, 1 << 20))):
+            fh.write(chunk)
+            left -= len(chunk)
+    if left:
+        path.unlink()
+        (root / folder).rmdir()
+        return 1
+    out.write(str(path).encode())
+    return 0
+
+
+def media(home: Path, request: dict, out) -> int:
+    """For the dashboard's run pages: {"look": [paths]} writes which of them may be shown, {"read": path, "size", "mtime"} one's bytes.
+    {"save": folder/name, "size": n} keeps n bytes of stdin (save_file). No engine starts."""
+    if isinstance(request.get("save"), str) and isinstance(request.get("size"), int):
+        return save_file(home, request["save"], request["size"], sys.stdin.buffer, out)
+    if isinstance(request.get("read"), str):
+        found = open_media(home, request["read"])
+        if not found:
+            return 1
+        if any(request.get(k, found[1][k]) != found[1][k] for k in ("size", "mtime")):  # not the file that was listed
+            os.close(found[0])
+            return 1
+        left = found[1]["size"]  # as it was when checked: one still being written must not run on
+        with os.fdopen(found[0], "rb") as fh:
+            while left > 0 and (chunk := fh.read(min(left, 1 << 20))):
+                out.write(chunk)
+                left -= len(chunk)
+        return 0
+    rows = {}
+    for path in (request.get("look") or [])[:1000]:
+        found = open_media(home, str(path))
+        if found:
+            os.close(found[0])
+            rows[str(path)] = found[1]
+    out.write(json.dumps(rows).encode())
+    return 0
+
+
 def started_at(first: dict):
     """When a Codex rollout's session started (its session_meta), as epoch seconds."""
     from datetime import datetime
@@ -694,6 +793,8 @@ def main() -> int:
     if args.spec_fd is None:
         fail("--spec-fd is required")
     spec = read_spec(args.spec_fd)
+    if isinstance(spec.get("media"), dict):
+        return media(home, spec["media"], sys.stdout.buffer)
     if "log_fd" in spec:  # a live agent's pane: our own messages also go where neo can show them
         LOG.append(fd_spec(spec, "log_fd", {args.spec_fd}))
     tty = spec.get("tty") is True

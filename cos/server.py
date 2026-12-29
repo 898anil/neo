@@ -7,6 +7,8 @@ POST /api/home/seen                 the owner looked at the home screen now
 POST /api/home/do                   {key} -> carry out the card's recommendation (its do_it)
 GET  /api/digest?key=run:<id>|agent:<id>  the trace page's visual digest (ready / writing / none)
 POST /api/digest/refresh            {key} -> rebuild the digest now
+POST /api/uploads?name=&run=|cwd=   raw bytes -> {path}: a file added to a message (cos/attachments.py)
+POST /api/tasks/close|reopen        {items: [{id, session, pane, sid}]}: close tasks (cos/tasks.py), or put them back
 POST /api/home/close                {key} -> close a card's ask: a decision, a wait on others, or a stopped-unfinished row (until a newer card)
 POST /api/mentions/<id>/<send|neo|dismiss>   {text} for send: post as the owner in that thread
 POST /api/mentions/check            look for new mentions of the owner now
@@ -50,7 +52,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Optional
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 from . import ask, brief, cards, digest, fleet, home, loops, memory, mentions, pause, settings, tasks, watches, work
 from .config import agent_brief, default_engine, owner_fields, workdir
@@ -444,13 +446,56 @@ def pid_alive(pid: int | None) -> bool:
     return True
 
 
+PAGE_UPLOADS = threading.BoundedSemaphore(4)  # files being added to messages
 LOOP_ACTIONS = {"mute": "muted", "close": "closed", "open": "open"}
+
+
+def may_see_files(meta: dict, viewer: str | None) -> bool:
+    """Whether a run's page may show its files: only to the person whose run it is (the owner may open a colleague's run,
+    but not their files), never in a run that answered someone else, and for a person other than the owner only from
+    their own account: a run without one works among the owner's files."""
+    from . import accounts
+    from .people import is_owner
+
+    if is_owner(viewer):
+        return is_owner(meta.get("slack_user"))
+    return (viewer == meta.get("slack_user") and not is_a2a(meta) and accounts.isolated(viewer)
+            and meta.get("account") not in (None, "", accounts.owner_account()))
 
 
 def page_run(meta: dict, person: bool) -> dict:
     """A run as its page gets it: called what the lists call it, not by the thread context its prompt opens with."""
     row = person_run(meta) if person else meta
-    return {**row, "title": fleet.run_title(row)}
+    return {**row, "title": fleet.run_title(row), **({"can_reply": True} if not person and reply_in_thread(meta) else {})}
+
+
+# Set by the bot: (run meta, text) -> a Future of it, puts what the owner wrote on a live run's page in its Slack thread and answers
+# it there, which reopens the conversation if it was closed (app.py reply_from_dashboard).
+REPLY: list = []
+REPLY_SECONDS = 20
+_replies: dict[str, object] = {}  # the page's id of a message -> its Future, so sending it again never posts it twice
+_replies_lock = threading.Lock()
+
+
+def send_reply(meta: dict, text: str, message_id: str) -> None:
+    """Returns once the words are in the thread; TimeoutError when Slack is slow (they may still arrive)."""
+    key = f"{meta['id']}|{message_id}" if message_id else ""
+    with _replies_lock:
+        sent = _replies.get(key) if key else None
+        if sent is None or sent.done() and sent.exception():
+            sent = REPLY[0](meta, text)
+            if key:
+                _replies[key] = sent
+                while len(_replies) > 500:
+                    _replies.pop(next(iter(_replies)))
+    sent.result(timeout=REPLY_SECONDS)
+
+
+def reply_in_thread(meta: dict) -> bool:
+    from .people import is_owner
+
+    return bool(REPLY and meta.get("runtime") == "herdr" and not meta.get("continued_by")
+                and meta.get("slack_channel") and meta.get("slack_thread") and is_owner(meta.get("slack_user")))
 
 
 def fresh_meta(run: Run) -> dict:
@@ -642,8 +687,9 @@ class Handler(BaseHTTPRequestHandler):
     def _same_origin_json(self) -> bool:
         """Block cross-site POSTs: a web page cannot send application/json without a CORS
         preflight (which this server never approves), and its Origin would not match."""
-        if not (self.headers.get("Content-Type") or "").startswith("application/json"):
-            return False
+        return (self.headers.get("Content-Type") or "").startswith("application/json") and self._same_origin()
+
+    def _same_origin(self) -> bool:
         origin = self.headers.get("Origin")
         if origin is None:
             return True  # non-browser clients (curl, the Slack bot) send no Origin
@@ -890,11 +936,13 @@ class Handler(BaseHTTPRequestHandler):
             page = self._runs_page(viewer)
             if page is not None:
                 self._json(page)
-        elif len(parts) in (3, 4) and parts[:2] == ["api", "runs"] and (len(parts) == 3 or parts[3] in ("stream", "events")):
+        elif (len(parts) in (3, 4) or len(parts) == 5 and parts[3] == "media") and parts[:2] == ["api", "runs"] and (len(parts) == 3 or parts[3] in ("stream", "events", "media")):
             run = self._viewers_run(viewer, parts[2])
             if not run:
                 return True
-            if len(parts) == 4 and parts[3] == "events":  # dashboard v2: earlier events, a page at a time
+            if len(parts) > 3 and parts[3] == "media":
+                self._run_media(run, viewer, unquote(parts[4]) if len(parts) == 5 else None)
+            elif len(parts) == 4 and parts[3] == "events":  # dashboard v2: earlier events, a page at a time
                 query = parse_qs(urlparse(self.path).query)
                 try:
                     before = max(0, int((query.get("before") or ["0"])[0]))
@@ -914,6 +962,57 @@ class Handler(BaseHTTPRequestHandler):
         else:
             return False
         return True
+
+    def _run_media(self, run: Run, viewer: str | None, key: str | None):
+        """The pictures and videos of a run (cos/media.py), or one of them by its key, in ranges so a video can be
+        sought. The caller checked that the viewer may open the run."""
+        from . import media
+
+        meta = run.meta()
+        if not may_see_files(meta, viewer):
+            return self._json({"media": []}) if key is None else self._error(HTTPStatus.NOT_FOUND, "file not found")
+        if key is None:
+            return self._json({"media": [media.public(r) for r in media.listing(run)]})
+        try:
+            found = media.fetch(run, key)
+        except (OSError, RuntimeError, ValueError, http.client.HTTPException) as exc:
+            log.warning("could not get %s of run %s: %s", key, run.id, exc)
+            found = None
+        if not found:
+            return self._error(HTTPStatus.NOT_FOUND, "file not found")
+        fh, content_type, name = found
+        with fh:
+            size = os.fstat(fh.fileno()).st_size
+            try:
+                part = media.byte_range(self.headers.get("Range"), size)
+            except ValueError:
+                self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return None
+            first, last = part or (0, size - 1)
+            self.send_response(HTTPStatus.PARTIAL_CONTENT if part else HTTPStatus.OK)
+            self.send_header("Content-Type", content_type)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+            self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+            self.send_header("Content-Disposition", f"inline; filename*=UTF-8''{quote(name)}")
+            self.send_header("Accept-Ranges", "bytes")
+            if part:
+                self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
+            self.send_header("Content-Length", str(last - first + 1))
+            self.send_header("Cache-Control", "private, max-age=86400, immutable")  # a changed file has another key
+            self.end_headers()
+            fh.seek(first)
+            left = last - first + 1
+            try:
+                while left > 0 and (chunk := fh.read(min(left, 1 << 18))):
+                    self.wfile.write(chunk)
+                    left -= len(chunk)
+            except (BrokenPipeError, ConnectionResetError, TimeoutError):
+                self.close_connection = True  # the player moved on
+        return None
 
     def _settings_for(self, viewer: str | None) -> dict:
         """The default engine is each person's own; pausing notifications is the owner's (their channel)."""
@@ -1160,6 +1259,76 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(found) if found else self._error(HTTPStatus.NOT_FOUND, "not found")
         return self._error(HTTPStatus.FORBIDDEN, "not on your dashboard")
 
+    def _upload(self):
+        """A file added to a message (cos/attachments.py): raw bytes, ?name= and what the message is for: ?run=, else ?cwd=; ?here=1 for a conversation that is reopened in neo's own account.
+        application/octet-stream, like JSON, is a type another site cannot send here."""
+        from . import accounts, attachments
+
+        person = self._person()
+        if not person and not self._authorized():
+            return self._error(HTTPStatus.FORBIDDEN, "not allowed: use localhost, an allowed Tailscale login, or COS_TOKEN")
+        if self.headers.get("Content-Type") != "application/octet-stream" or not self._same_origin():
+            return self._error(HTTPStatus.FORBIDDEN, "cross-origin or wrong type of request refused")
+        query = {k: v[0] for k, v in parse_qs(urlparse(self.path).query).items()}
+        if person:
+            run = self._viewers_run(person, query["run"]) if query.get("run") else None
+            if query.get("run") and not run:
+                return None
+            if not accounts.isolated(person):
+                return self._error(HTTPStatus.FORBIDDEN, "files need your own account on this machine")
+            account = accounts.for_user(person)
+            if run and run.meta().get("account") != account:
+                return self._error(HTTPStatus.FORBIDDEN, "this task does not run in your account")
+        else:
+            try:
+                if query.get("here") == "1":
+                    account = None  # as resume starts it
+                elif query.get("run"):
+                    run = self._run_or_404(query["run"])
+                    if not run:
+                        return None
+                    account = run.meta().get("account")
+                else:
+                    account = attachments.account_for(query.get("cwd") or workdir())
+            except ValueError as exc:
+                return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+        length = self.headers.get("Content-Length") or ""
+        size = int(length) if length.isdigit() else 0
+        if not size:
+            return self._error(HTTPStatus.BAD_REQUEST, "that file is empty")
+        if size > attachments.MAX_BYTES:
+            return self._error(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, f"files can be up to {attachments.MAX_BYTES // (1024 * 1024)} MB")
+        if not PAGE_UPLOADS.acquire(timeout=30):
+            return self._error(HTTPStatus.SERVICE_UNAVAILABLE, "neo is taking other files right now; try again in a minute")
+        try:
+            path = attachments.save(account, query.get("name") or "", self.rfile, size)
+        except ValueError as exc:
+            return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+        except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+            log.exception("a file for a message was not saved")
+            return self._error(HTTPStatus.INTERNAL_SERVER_ERROR, str(exc)[:200])
+        finally:
+            PAGE_UPLOADS.release()
+        return self._json({"path": path, "name": os.path.basename(path)}, HTTPStatus.CREATED)
+
+    def _tasks_post(self, viewer: str | None, action: str, body: dict):
+        """Close tasks, or put closed ones back on the list. viewer None: the owner, who alone may end live agents."""
+        items = body.get("items")
+        if not isinstance(items, list) or not 0 < len(items) <= 500 or not all(isinstance(i, dict) for i in items):
+            return self._error(HTTPStatus.BAD_REQUEST, "items must be a list of 1 to 500 tasks")
+        for item in items:
+            run_id, live = item.get("id"), item.get("session") or item.get("pane")
+            if live and (viewer or not fleet.valid_target(str(item.get("session")), str(item.get("pane")))):
+                return self._error(HTTPStatus.BAD_REQUEST, "bad agent target")
+            if not run_id and not live:
+                return self._error(HTTPStatus.BAD_REQUEST, "a task needs an id")
+            if run_id and not (self._viewers_run(viewer, str(run_id)) if viewer else self._run_or_404(str(run_id))):
+                return None
+        if action == "reopen":
+            tasks.bring_back(viewer, [i["id"] for i in items if i.get("id")])
+            return self._json({"ok": True})
+        return self._json(tasks.close(viewer, items))
+
     def _person_post(self, user: str, parts: list, body: dict):
         """What a person may change on their own dashboard: their tasks, their watches and findings, their
         settings. Tasks start in their own account with their role (me.start), whatever the request says."""
@@ -1189,6 +1358,8 @@ class Handler(BaseHTTPRequestHandler):
                 except ValueError as exc:
                     return self._error(HTTPStatus.BAD_REQUEST, str(exc))
             return self._run_action(run, parts[3], body)
+        if parts in (["api", "tasks", "close"], ["api", "tasks", "reopen"]):
+            return self._tasks_post(user, parts[2], body)
         if parts == ["api", "home", "seen"]:
             home.mark_seen(user)
             return self._json({"ok": True})
@@ -1323,6 +1494,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._a2a_upload()
         if urlparse(self.path).path == "/login":
             return self._login()
+        if urlparse(self.path).path == "/api/uploads":
+            return self._upload()
         person = self._person()
         if person:
             if not self._same_origin_json():
@@ -1375,6 +1548,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json({"results": autonomy.apply_from_dashboard(which, shown), "review": autonomy.view()})
             except ValueError as exc:
                 return self._error(HTTPStatus.CONFLICT, str(exc))
+        if parts in (["api", "tasks", "close"], ["api", "tasks", "reopen"]):
+            return self._tasks_post(None, parts[2], body or {})
         if parts == ["api", "home", "seen"]:
             home.mark_seen()
             return self._json({"ok": True})
@@ -1583,6 +1758,18 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(HTTPStatus.BAD_REQUEST, "title is required")
             run.update_meta(title=title)
             return self._json({"ok": True})
+        if action == "message" and reply_in_thread(meta):
+            prompt = str((body or {}).get("prompt", "")).strip()
+            if not prompt:
+                return self._error(HTTPStatus.BAD_REQUEST, "prompt is required")
+            try:
+                send_reply(meta, prompt, str((body or {}).get("id") or ""))
+            except TimeoutError:
+                return self._error(HTTPStatus.GATEWAY_TIMEOUT, "Slack hasn't confirmed it yet; trying again won't send it twice")
+            except Exception as exc:  # noqa: BLE001 - Slack said no
+                log.exception("a reply to run %s did not reach its thread", run.id)
+                return self._error(HTTPStatus.BAD_GATEWAY, f"your message did not reach the Slack thread: {str(exc)[:200]}")
+            return self._json({"ok": True}, HTTPStatus.ACCEPTED)
         if meta.get("runtime", "headless") != "headless":
             return self._error(HTTPStatus.CONFLICT, "live runs are controlled from Slack or `herdr session attach`")
         if action == "cancel":
@@ -1679,7 +1866,7 @@ class Handler(BaseHTTPRequestHandler):
                     if line:  # partial line still being written
                         fh.seek(fh.tell() - len(line.encode()))
                     meta = fresh_meta(run)
-                    snapshot = (meta["status"], meta.get("session_id"), meta.get("cost_usd"), meta.get("turns"))
+                    snapshot = (meta["status"], meta.get("session_id"), meta.get("cost_usd"), meta.get("turns"), meta.get("continued_by"))
                     if snapshot != last_meta:
                         shown = page_run(meta, person)
                         write(f"event: meta\ndata: {json.dumps(shown)}\n\n".encode())

@@ -22,3 +22,10 @@
 .md table { border-collapse: collapse; font-size: 14px; }
 .md th, .md td { border: 1px solid var(--rule); padding: 4px 10px; text-align: left; vertical-align: top; }
 .md th { background: var(--well); color: var(--ink); font-weight: 600; }
+.md-code { position: relative; }
+.copy { all: unset; cursor: pointer; font: 12.5px var(--text); color: var(--mute); background: var(--pane); border: 1px solid var(--rule); border-radius: 5px; padding: 1px 8px; opacity: 0; transition: opacity 0.12s; }
+.copy:hover { color: var(--ink); }
+.copy:focus-visible { opacity: 1; outline: 2px solid var(--info); }
+.md-code .copy { position: absolute; top: 6px; right: 6px; }
+.md-code:hover .copy, .ln:hover > .tx > .copy { opacity: 1; }
+@media (hover: none) { .copy { opacity: 1; } }

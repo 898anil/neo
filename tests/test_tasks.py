@@ -134,6 +134,98 @@ class ListingTest(Base):
         self.assertEqual([r["id"] for r in self.rows()], [a, b])
 
 
+class CloseTest(Base):
+    AGENT = {"session": "neo", "name": "a1", "pane_id": "w1:p1", "session_id": "s1", "status": "idle", "title": "t"}
+
+    def shown(self, **kw):
+        return [(r["id"], bool(r.get("closed"))) for r in self.rows(**kw)]
+
+    def touch(self, run_id, **meta):
+        from cos.runner import Run
+
+        Run(run_id).update_meta(**meta)
+
+    def test_a_closed_task_leaves_the_list_until_something_happens_in_it(self):
+        a, b = self.run_(hours=2, turns=1), self.run_(hours=3, turns=1)
+        self.assertEqual(tasks.close(None, [{"id": a}]), {"closed": 1, "failed": []})
+        self.assertEqual(self.shown(), [(b, False), (a, True)])
+        self.assertEqual(tasks.listing(None)["total"], 1)
+        self.touch(a, title="renamed")  # not activity
+        self.assertIn((a, True), self.shown())
+        self.touch(a, turns=2)
+        self.assertIn((a, False), self.shown())
+
+    def test_put_back(self):
+        a = self.run_(turns=1)
+        tasks.close(None, [{"id": a}])
+        tasks.bring_back(None, [a])
+        self.assertEqual(self.shown(), [(a, False)])
+
+    def test_one_persons_close_is_not_anothers(self):
+        a = self.run_(slack_user=OTHER)
+        tasks.close(OTHER, [{"id": a}])
+        self.assertEqual([bool(r.get("closed")) for r in self.rows(OTHER)], [True])
+        self.assertEqual([bool(r.get("closed")) for r in self.rows(fleet.EVERYONE)], [False])
+
+    def test_working_tasks_are_left_alone(self):
+        a = self.run_(status="running", pid=os.getpid())
+        self.assertEqual(tasks.close(None, [{"id": a}])["failed"], [{"key": a, "why": "it is working"}])
+        with patch.object(fleet, "agent_now", return_value={**self.AGENT, "status": "working"}), patch.object(fleet, "act") as act:
+            item = {"session": "neo", "pane": "w1:p1", "sid": "s1"}
+            self.assertEqual(tasks.close(None, [item])["closed"], 0)
+            for status, seen, ended in (("unknown", "done", 0), ("blocked", "done", 0), ("idle", "done", 1), ("blocked", "needs", 1)):
+                act.reset_mock()
+                with patch.object(fleet, "agent_now", return_value={**self.AGENT, "status": status}):
+                    self.assertEqual(tasks.close(None, [{**item, "bucket": seen}])["closed"], ended, (status, seen))
+                self.assertEqual(act.call_count, ended)
+            act.reset_mock()
+            self.assertEqual(tasks.close(None, [{**item, "working": True}])["closed"], 1)
+            act.assert_called_once_with("neo", "w1:p1", "close")
+
+    def test_an_idle_agent_is_ended_and_its_run_leaves_the_list(self):
+        a = self.run_(runtime="herdr", status="waiting", turns=1)
+        with patch.object(fleet, "agent_now", return_value={**self.AGENT, "run_id": a}), patch.object(fleet, "act") as act:
+            tasks.close(None, [{"id": a, "session": "neo", "pane": "w1:p1", "sid": "s1"}])
+        act.assert_called_once()
+        self.touch(a, status="closed", closed_by="person")
+        self.assertEqual(self.shown(), [(a, True)])
+
+    def test_a_terminal_that_moved_on_is_not_closed(self):
+        with patch.object(fleet, "agent_now", return_value=self.AGENT), patch.object(fleet, "act") as act:
+            self.assertEqual(len(tasks.close(None, [{"session": "neo", "pane": "w1:p1", "sid": "old"}])["failed"]), 1)
+        act.assert_not_called()
+        a = self.run_(runtime="herdr", status="waiting")
+        for now, item in (({"run_id": "another"}, {"id": a}), ({"run_id": None}, {"id": a}), ({"run_id": a, "session_id": "new"}, {"sid": "s1"}), ({"run_id": a, "session_id": None}, {}), ({"session_id": None}, {"sid": "s1"})):
+            with patch.object(fleet, "agent_now", return_value={**self.AGENT, **now}), patch.object(fleet, "act") as act:
+                self.assertEqual(tasks.close(None, [{"session": "neo", "pane": "w1:p1", "sid": None, **item}])["closed"], 0, (now, item))
+            act.assert_not_called()
+        with patch.object(fleet, "agent_now", return_value=None):
+            self.assertEqual(tasks.close(None, [{"id": a, "session": "neo", "pane": "w1:p1"}])["closed"], 1)
+
+
+    def test_a_task_whose_terminal_died_can_be_closed(self):
+        a = self.run_(runtime="herdr", status="running", herdr_session="neo", herdr_agent="gone")
+        self.assertEqual(self.rows()[0]["bucket"], "failed")
+        self.assertEqual(tasks.close(None, [{"id": a}])["closed"], 1)
+
+    def test_an_open_agent_whose_conversation_went_on_elsewhere_can_be_closed(self):
+        a = self.run_(runtime="herdr", status="waiting", continued_by="x", herdr_session="neo", herdr_agent="a1")
+        agent = {**self.AGENT, "run_id": a}
+        with patch.object(fleet, "agents_checked", return_value=([agent], True)), patch.object(fleet, "agent_now", return_value=agent), \
+                patch.object(fleet, "act") as act:
+            row = self.rows()[0]
+            self.assertEqual((row["id"], row["by_neo"]), (None, True))
+            self.assertEqual(tasks.close(None, [row])["closed"], 1)
+        act.assert_called_once()
+
+    def test_an_agent_that_shares_its_window_is_not_closed(self):
+        near = [{**self.AGENT, "pane_id": p} for p in ("w1:p1", "w1:p2")]
+        with patch.object(fleet, "agent_now", return_value=self.AGENT), patch.object(fleet, "act") as act, \
+                patch.object(fleet, "agents_checked", return_value=(near, True)):
+            self.assertEqual(tasks.close(None, [{"session": "neo", "pane": "w1:p1", "sid": "s1"}])["closed"], 0)
+        act.assert_not_called()
+
+
 class SearchTest(Base):
     def test_search_covers_every_task_however_old_and_more_than_the_title(self):
         old = self.run_(hours=24 * 200, title="Quarterly numbers", prompt="pull revenue from the warehouse")

@@ -14,3 +14,4 @@
 .proposal .why { color: var(--mute); font-size: 14px; margin: 6px 0 0; }
 .proposal .act { margin-top: 8px; font-size: 13.5px; } .proposal .done { color: var(--ok, var(--mute)); } .proposal .you { color: var(--warn); }
 .proposal .kept { font-size: 13.5px; color: var(--mute); margin-top: 6px; }
+@media (max-width: 720px) { .memory { padding: 16px 16px 32px; } }

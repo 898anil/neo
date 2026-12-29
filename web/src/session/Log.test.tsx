@@ -35,13 +35,20 @@ it("cuts a long note and shows the rest on request", () => {
   expect(screen.getByText(/Note line 10/)).toBeInTheDocument();
 });
 
-it("cuts a long reply and shows the rest on request", () => {
+const LATER: BoardEvent[] = [{ kind: "prompt", title: "You", body: "thanks" }, { kind: "text", title: "Claude", body: "Welcome." }];
+
+it("shows the latest reply whole", () => {
   render(<Log events={events} outbox={[]} onRetry={() => {}} working={false} />);
-  const reply = screen.getByTestId("answer");
+  expect(screen.getByTestId("answer")).toHaveTextContent("Line 30 of the reply.");
+});
+
+it("cuts an earlier long reply and shows the rest on request", () => {
+  render(<Log events={[...events, ...LATER]} outbox={[]} onRetry={() => {}} working={false} />);
+  const reply = screen.getAllByTestId("answer")[0];
   expect(reply).toHaveTextContent("Line 1 of the reply.");
   expect(reply).not.toHaveTextContent("Line 30 of the reply.");
   fireEvent.click(screen.getByRole("button", { name: "Show more" }));
-  expect(screen.getByTestId("answer")).toHaveTextContent("Line 30 of the reply.");
+  expect(screen.getAllByTestId("answer")[0]).toHaveTextContent("Line 30 of the reply.");
 });
 
 it("shows what the agent is doing right now while it works", () => {
@@ -59,10 +66,10 @@ it("cuts a long message of yours too", () => {
 
 it("cuts by length as well as by lines", () => {
   const para = Array.from({ length: 6 }, () => "word ".repeat(120)).join("\n");
-  render(<Log events={[{ kind: "prompt", title: "You", body: para }, { kind: "text", title: "Claude", body: para }]} outbox={[]} onRetry={() => {}} working={false} />);
+  render(<Log events={[{ kind: "prompt", title: "You", body: para }, { kind: "text", title: "Claude", body: para }, ...LATER]} outbox={[]} onRetry={() => {}} working={false} />);
   const texts = screen.getAllByText(/word word/);
   expect(texts[0].textContent!.length).toBeLessThan(400);
-  expect(screen.getByTestId("answer").textContent!.length).toBeLessThan(800);
+  expect(screen.getAllByTestId("answer")[0].textContent!.length).toBeLessThan(800);
 });
 
 it("offers earlier messages when the run has more before what is shown", () => {
@@ -121,9 +128,9 @@ it("draws a reply as Markdown with working links, and links in a command's outpu
 
 it("cutting inside a code block does not turn the rest into code", () => {
   const body = "```\n" + Array.from({ length: 20 }, (_, i) => `line ${i}`).join("\n") + "\n```\nafter";
-  render(<Log events={[{ kind: "prompt", title: "You", body: "go" }, { kind: "text", title: "Claude", body }]} outbox={[]} onRetry={() => {}} working={false} />);
+  render(<Log events={[{ kind: "prompt", title: "You", body: "go" }, { kind: "text", title: "Claude", body }, ...LATER]} outbox={[]} onRetry={() => {}} working={false} />);
   expect(screen.getByRole("button", { name: "Show more" }).closest("pre")).toBeNull();
-  expect(screen.getByTestId("answer").querySelector("pre")).not.toBeNull();
+  expect(screen.getAllByTestId("answer")[0].querySelector("pre")).not.toBeNull();
 });
 
 it("shows what was asked, with the Slack thread before it folded away", () => {

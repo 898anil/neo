@@ -11,7 +11,8 @@ export type Feed<M> = {
 };
 export const TAIL = 150;
 export type RunMeta = { id: string; title?: string; prompt?: string; status?: string; cost_usd?: number; repo?: string; slack_url?: string; cwd?: string; mode?: string;
-  runtime?: string; herdr_session?: string; herdr_pane?: string; session_id?: string | null };
+  runtime?: string; herdr_session?: string; herdr_pane?: string; session_id?: string | null;
+  can_reply?: boolean; continued_by?: string | null; conclusion?: { state?: string } | null };
 
 // Sessions you opened stay in memory, so going back to one paints at once and only new events
 // are fetched. Bounded: the least recently opened are dropped.

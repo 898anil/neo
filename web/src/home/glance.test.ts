@@ -97,5 +97,6 @@ describe("helpers", () => {
     expect(cleanTitle("[PROD][FIRING] UsageGovernorUsageWriteFailing (1)")).toBe("UsageGovernorUsageWriteFailing");
     expect(cleanTitle("Fix the login test")).toBe("Fix the login test");
     expect(cleanTitle("word ".repeat(30)).length).toBeLessThanOrEqual(61);
+    expect(cleanTitle("word ".repeat(30), 160)).toBe("word ".repeat(30).trim());
   });
 });

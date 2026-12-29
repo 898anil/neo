@@ -13,7 +13,7 @@ export type Route =
   | { name: "memory" }
   | { name: "past"; path: string };
 
-export const SESSION_FILTERS = ["all", "running", "needs", "waiting", "done", "stopped", "failed"] as const;
+export const SESSION_FILTERS = ["all", "running", "needs", "waiting", "done", "stopped", "failed", "closed"] as const;
 export type SessionFilter = (typeof SESSION_FILTERS)[number];
 
 const HOME: Route = { name: "home" };
