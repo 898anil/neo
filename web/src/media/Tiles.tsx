@@ -1,18 +1,16 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useRef, useState } from "react";
 import { mediaUrl, useMedia, useMentioned, type MediaItem } from "./media";
+import { useTurn } from "./turns";
 import "./media.css";
 
-// A video tile asks for its file only once it is in view: a run can have many, and each is copied whole on the server.
-function Film({ src, onError }: { src: string; onError: () => void }) {
-  const box = useRef<HTMLVideoElement>(null);
-  const [near, setNear] = useState(typeof IntersectionObserver === "undefined");
-  useEffect(() => {
-    if (near || !box.current) return;
-    const watch = new IntersectionObserver((seen) => { if (seen.some((s) => s.isIntersecting)) setNear(true); }, { rootMargin: "200px" });
-    watch.observe(box.current);
-    return () => watch.disconnect();
-  }, [near]);
-  return <video ref={box} src={near ? `${src}#t=0.1` : undefined} preload="metadata" muted playsInline onError={onError} />;
+function Preview({ item, src, onError }: { item: MediaItem; src: string; onError: () => void }) {
+  const img = useRef<HTMLImageElement>(null);
+  const film = useRef<HTMLVideoElement>(null);
+  const { go, done } = useTurn(item.type === "video" ? film : img);
+  const failed = () => { if (go) { done(); onError(); } };
+  return item.type === "video"
+    ? <video ref={film} src={go ? `${src}#t=0.1` : undefined} preload="metadata" muted playsInline onLoadedData={done} onError={failed} />
+    : <img ref={img} src={go ? src : undefined} alt={item.name} decoding="async" onLoad={done} onError={failed} />;
 }
 
 function Tile({ item, runId, open }: { item: MediaItem; runId: string; open: (key: string) => void }) {
@@ -21,8 +19,7 @@ function Tile({ item, runId, open }: { item: MediaItem; runId: string; open: (ke
   return (
     <button type="button" className={`tile ${item.type}`} title={item.name} aria-label={`Open ${item.name}`} onClick={() => open(item.key)}>
       {broken ? <span className="tile-none">{item.type === "video" ? "Video" : "No preview"}</span>
-        : item.type === "video" ? <Film src={src} onError={() => setBroken(true)} />
-        : <img src={src} alt={item.name} loading="lazy" decoding="async" onError={() => setBroken(true)} />}
+        : <Preview item={item} src={src} onError={() => setBroken(true)} />}
       {item.type === "video" && <span className="play" aria-hidden />}
       <span className="tile-name ellipsis">{item.name}</span>
     </button>
