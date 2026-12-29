@@ -18,6 +18,7 @@ sessions*.json
 cards.json
 chief.json
 urgent.json
+task_notices.json
 seen.json
 titles.json
 loops.json

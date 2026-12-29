@@ -1,7 +1,7 @@
 """Parse @neo messages and render run progress for Slack. No Slack or I/O here.
 
 Grammar (after the @neo mention is stripped):
-    [live] [claude|codex] [cwd=<path>] <task>     start or continue a run
+    [live|headless:] [claude|codex] [cwd=<path>] <task>     start or continue a run
     stop | status | close | approve | deny         control the thread's run
     keys <key> [<key> ...]                        raw keys to a live agent (e.g. `keys 2 enter`)
     default [claude|codex]                        show or set the agent used when you name none
@@ -33,9 +33,10 @@ SLACK_TEXT_MAX = 3800
 
 HELP = (
     "*How to use me*\n"
-    "`@neo <task>` run the default engine headless, with live steps in this thread\n"
+    "`@neo <task>` run the default engine, with its steps in this thread. The owner's tasks start live (see below)\n"
     "`@neo claude <task>` / `@neo codex <task>` pick the engine\n"
-    "`@neo live claude <task>` run it interactively in herdr; you can attach and take over\n"
+    "`@neo live claude <task>` run it interactively in herdr; you can attach and take over. "
+    "`@neo headless: <task>` runs it in the background instead\n"
     "`@neo cwd=~/path/to/repo <task>` choose the working folder\n"
     "`@neo default codex` / `@neo default claude` set the agent used when you name none\n"
     "`@neo watches` what your watches (Sentry, production errors, ...) found and haven't been handled\n"
@@ -68,6 +69,7 @@ class Request:
     prompt: str = ""
     engine: Optional[str] = None
     live: bool = False
+    headless: bool = False  # asked for by name: the owner's tasks are live by default
     cwd: Optional[str] = None
     keys: list[str] = field(default_factory=list)
     repo: Optional[str] = None  # for "remember in <repo>: ..." (learn.TEAM_REPO for "remember for team: ...")
@@ -117,13 +119,16 @@ def parse(text: str) -> Request:
     if remembered:
         return Request("remember", prompt=remembered[0], repo=remembered[1])
 
-    live = engine = cwd = None
+    live = headless = engine = cwd = None
     rest = list(words)
     while rest:
         token = rest[0]
         low = token.lower()
         if low == "live" and live is None:
             live = True
+        elif headless is None and (low == "headless:" or low == "headless" and len(rest) > 1 and (
+                rest[1].lower() in ENGINES or rest[1].lower().startswith("cwd="))):  # "headless chrome fails" is a task
+            headless = True
         elif low in ENGINES and engine is None:
             engine = low
         elif low.startswith("cwd=") and cwd is None:
@@ -135,7 +140,7 @@ def parse(text: str) -> Request:
     prompt = text.strip()
     for token in words[: len(words) - len(rest)]:
         prompt = prompt[len(token):].lstrip()
-    return Request("run", prompt=prompt, engine=engine, live=bool(live), cwd=cwd)
+    return Request("run", prompt=prompt, engine=engine, live=bool(live), headless=bool(headless), cwd=cwd)
 
 
 _SET_RE = re.compile(r"^\s*set\s+my\s+(?P<field>name|style|repos|channels|engine|model|brief|digest)\b(?P<value>.*)$", re.I | re.S)

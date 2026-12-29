@@ -11,7 +11,8 @@ POST /api/home/close                {key} -> close a card's ask: a decision, a w
 POST /api/mentions/<id>/<send|neo|dismiss>   {text} for send: post as the owner in that thread
 POST /api/mentions/check            look for new mentions of the owner now
 POST /api/loops/<id>/<mute|close|open>
-GET  /api/overview                  every agent on this machine (all herdr sessions) + runs
+GET  /api/overview                  every agent on this machine (all herdr sessions) + runs (view=lean: without findings)
+GET  /api/tasks?q=&automatic=1      the tasks a person started, where each stands (cos/tasks.py)
 GET  /api/agents/<session>/<pane>   one agent: state, screen, timeline from its transcript
 POST /api/agents/<session>/<pane>/<prompt|approve|deny|interrupt|keys|close>
 POST /api/live                      {engine, cwd, prompt} -> interactive agent in herdr
@@ -51,7 +52,7 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import parse_qs, unquote, urlparse
 
-from . import ask, brief, cards, digest, fleet, home, loops, memory, mentions, pause, settings, watches, work
+from . import ask, brief, cards, digest, fleet, home, loops, memory, mentions, pause, settings, tasks, watches, work
 from .config import agent_brief, default_engine, owner_fields, workdir
 from .herdr import HerdrError
 from .runner import ENGINES, TERMINAL, Run, list_runs, valid_run_id
@@ -140,6 +141,7 @@ SLACK_PREAMBLE = re.compile(r"^Here is the Slack thread[\s\S]*?directed at you:\
 RUN_HEAVY_KEYS = ("cli_args", "first_turn_args", "loop_ids", "system_prompt", "watch_summary")
 PROMPT_CHARS = 300
 GZIP_MIN_BYTES = 1024
+TASK_QUERY_MAX = 200  # characters in a search of GET /api/tasks
 RUNS_PAGE, RUNS_PAGE_MAX = 50, 200  # GET /api/runs: History's "Show older"
 
 
@@ -840,8 +842,17 @@ class Handler(BaseHTTPRequestHandler):
             data = home.annotate(listed, home.cards_for(viewer, listed), fleet.seen.get)
             if not owner:
                 data = {**data, "runs": [person_run(r) for r in data["runs"]], "tasks": [person_run(r) for r in data["tasks"]]}
-            self._json({**board_overview(data), **self._settings_for(viewer), "viewer": viewer_info(viewer),
-                        "findings": [board_finding(f) for f in watches.open_findings(viewer)]})
+            data = {**board_overview(data), **self._settings_for(viewer), "viewer": viewer_info(viewer)}
+            if (parse_qs(urlparse(self.path).query).get("view") or [""])[0] != "lean":  # v2 reads findings from /api/watches
+                data["findings"] = [board_finding(f) for f in watches.open_findings(viewer)]
+            self._json(data)
+        elif parts == ["api", "tasks"]:  # dashboard v2's Sessions page
+            query = parse_qs(urlparse(self.path).query)
+            q = (query.get("q") or [""])[0].strip()
+            if len(q) > TASK_QUERY_MAX:
+                self._error(HTTPStatus.BAD_REQUEST, f"a search is at most {TASK_QUERY_MAX} characters")
+                return True
+            self._json(tasks.listing(viewer, q=q, automatic=(query.get("automatic") or [""])[0] == "1"))
         elif parts == ["api", "home"]:
             raw = (parse_qs(urlparse(self.path).query).get("since") or [""])[0]
             try:

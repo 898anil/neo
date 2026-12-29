@@ -48,10 +48,11 @@ from commands import Progress, clip, code_block  # noqa: E402
 from cos import brief as morning, fleet, pause, settings, watches  # noqa: E402
 from cos.alerts import AlertGate  # noqa: E402
 from cos import owner_forward  # noqa: E402
-from cos import accounts, autonomy, broker, code_mirror, control, dashlink, home_tab, inbox, intent, learn, logins, notify_judge, onboarding, people, pulse, robot_avatar, tokens, voice  # noqa: E402
+from cos import accounts, autonomy, broker, code_mirror, control, dashlink, home_tab, inbox, intent, learn, logins, notify_judge, onboarding, people, pulse, robot_avatar, task_notices, tokens, voice  # noqa: E402
 from cos.config import OWNER_MESSAGE_MARK, THREAD_CONTEXT_HEAD, agent_brief, default_engine, exit_with_parent, owner_name, workdir  # noqa: E402
 from cos.herdr import Herdr, HerdrError  # noqa: E402
 from cos.interactive import InteractiveRun  # noqa: E402
+from cos.memory import resume_args  # noqa: E402
 from cos.runner import ENGINES, MODES, Run, claude_available, cos_home, list_runs, pid_alive  # noqa: E402
 from cos.store import JsonStore  # noqa: E402
 
@@ -549,6 +550,11 @@ async def run_headless(client, channel: str, thread_ts: str, entry: Optional[dic
         entry = await sessions.get_thread(key)
         if not _same_asker(entry, user, role):
             entry = None
+    if entry and entry.get("runtime") == "herdr" and key == thread_ts:
+        # Beside the thread's live conversation (a side question, a voice note, a live start that failed), not instead
+        # of it: the next reply goes back to that one.
+        key = f"{thread_ts}:side"
+        entry = await sessions.get_thread(key)
     engine = "codex" if forwarded else req.engine or (entry or {}).get("engine") or mine.get("engine") or default_engine()
     if who["engine"] and engine != who["engine"]:
         await client.chat_postMessage(channel=channel, thread_ts=thread_ts,
@@ -748,9 +754,13 @@ class LiveThread:
                 channel=self.channel, thread_ts=self.thread_ts, text=clip(f"{icon} _{event.get('body', '')}_"),
             )
             return
-        if self.reporter is None and event["kind"] == "status" and state not in ("working", "blocked"):
-            # Between turns: no progress message to update.
-            if state == "closed":
+        data = event.get("data") or {}
+        # A turn that ended while neo was restarting has no progress message either, but its answer is still owed.
+        owed = state in ("done", "idle") and data.get("picked_up") and data.get("turn_completed")
+        if self.reporter is None and event["kind"] == "status" and state not in ("working", "blocked") and not owed:
+            # Between turns: no progress message to update. One neo closed because it sat finished needs no word:
+            # a reply reopens it.
+            if state == "closed" and (event.get("data") or {}).get("by") != "idle":
                 await self.client.chat_postMessage(
                     channel=self.channel, thread_ts=self.thread_ts, text=":wave: Live session closed."
                 )
@@ -765,7 +775,6 @@ class LiveThread:
             await self.reporter.update()
             return
 
-        data = event.get("data") or {}
         if state == "blocked":
             await self.reporter.update(force=True)
             await self.reporter.say(
@@ -789,11 +798,92 @@ class LiveThread:
             await self.reporter.update(force=True)
 
 
-async def start_live(client, channel: str, thread_ts: str, req, prompt: str, user: Optional[str] = None) -> bool:
+HERDR_RESTORE_TRIES = 8  # 2 seconds apart
+APPROVAL_LOOK_SECONDS = 20
+
+
+def _live_default() -> bool:
+    return os.environ.get("NEO_SLACK_LIVE", "1") != "0"
+
+
+def wants_live(req, entry: Optional[dict], user: Optional[str], spoken: bool = False) -> bool:
+    """Whether a Slack task runs as a live agent: when asked for, and by default for the owner, whose dashboard shows live
+    agents. A thread that already has a headless session keeps it, and with it what was said there."""
+    if req.live:
+        return True
+    if req.headless or spoken or not _live_default() or not _owner_user(user) or people.role(user) != "full":
+        return False
+    # Naming the other engine in a live thread is a side question to it, in the background; the agent stays the thread's.
+    return not entry or (entry.get("runtime") == "herdr" and not req.engine and _same_asker(entry, user, people.role(user)))
+
+
+async def live_is_open(thread_ts: str, live: LiveThread) -> bool:
+    """False when the agent's terminal is gone (a reboot, closed in herdr) though its record says it is open. Then the
+    record is closed too, so the next message starts from the conversation instead of failing on a missing agent."""
+    try:
+        state = await asyncio.to_thread(live.irun.status)
+    except HerdrError as exc:
+        if exc.code != "server_not_running":
+            raise
+        await asyncio.to_thread(live.irun.herdr.ensure_server)
+        state = "closed"
+        for _ in range(HERDR_RESTORE_TRIES):  # it may bring its agents back: two on one conversation would clash
+            await asyncio.sleep(2)
+            state = await asyncio.to_thread(live.irun.status)
+            if state != "closed":
+                break
+    if state != "closed":
+        return True
+    live.irun.stop_watching()
+    LIVE.pop(thread_ts, None)
+    live.task.cancel()
+    await asyncio.to_thread(live.irun.run.update_meta, status="closed", closed_by="lost")
+    return False
+
+
+async def send_live_when_free(live: LiveThread, channel: str, thread_ts: str, prompt: str, user: Optional[str]) -> None:
+    """send_live for a turn nobody typed, in a thread the caller claimed (BUSY): while the agent waits for an approval the
+    thread is given back, so the person can answer it, and claimed again to look."""
+    deadline = time.monotonic() + THREAD_WAIT_SECONDS
+    while await asyncio.to_thread(live.irun.status) == "blocked" and time.monotonic() < deadline:
+        BUSY.discard(thread_ts)
+        await asyncio.sleep(APPROVAL_LOOK_SECONDS)
+        if not await _claim_thread(thread_ts):
+            break
+    await send_live(live, channel, thread_ts, prompt, user)
+
+
+def _resume_live(entry: Optional[dict], engine: str, account: Optional[str], user: Optional[str]) -> tuple[str, ...]:
+    """CLI arguments that reopen the conversation this thread's closed live agent had, or () for a new one."""
+    if not entry or entry.get("runtime") != "herdr" or not _same_asker(entry, user, people.role(user)):
+        return ()
+    try:
+        meta = Run(entry["run_id"]).meta()
+    except (OSError, ValueError, KeyError):
+        return ()
+    if not meta.get("session_id") or meta.get("engine") != engine or meta.get("account") != account:
+        return ()
+    return resume_args(engine, meta["session_id"])
+
+
+async def send_live(live: LiveThread, channel: str, thread_ts: str, prompt: str, user: Optional[str]) -> None:
+    """A follow-up to the thread's open agent, with what other people's neos sent since (as run_headless does)."""
+    run_id = live.irun.run.id
+    prompt, new = await _with_inbox(prompt, user, run_id, channel, thread_ts, None)
+    await asyncio.to_thread(live.irun.send, prompt)
+    if new:
+        await asyncio.to_thread(inbox.mark, new, run_id)
+
+
+async def start_live(client, channel: str, thread_ts: str, req, prompt: str, user: Optional[str] = None,
+                     entry: Optional[dict] = None, by_default: bool = False) -> Optional[bool]:
+    """entry: the thread's session, whose conversation is reopened if its agent was closed. by_default: nobody typed
+    `live`, so a failed start says nothing here (the caller runs the task headless) and it may be closed when idle.
+    False: it did not start. None: it failed but may have had the task, which the thread is told; do not run it again."""
     engine = req.engine or people.load(user).get("engine") or default_engine()
     model = people.load(user).get("model")
     extra = {"slack_channel": channel, "slack_thread": thread_ts, "slack_url": thread_url(channel, thread_ts),
-             "slack_user": user, "role": "full"}
+             "slack_user": user, "role": "full", "auto_live": by_default}
     account = None
     if accounts.enabled():  # the same account a headless run for them uses (run_headless): theirs, or the owner's
         try:
@@ -811,8 +901,19 @@ async def start_live(client, channel: str, thread_ts: str, req, prompt: str, use
     LIVE[thread_ts] = live
     label = f"slack-{thread_ts.split('.')[0][-6:]}"
     system = await asyncio.to_thread(agent_brief, cwd, user)
-    if account:
-        system = "\n\n".join(filter(None, (system, accounts.brief(account))))
+    system = "\n\n".join(filter(None, (system, broker.charter(user), broker.guide(), accounts.brief(account) if account else "")))
+    new_messages: list[str] = []
+
+    def with_inbox(run_id: str) -> str:
+        try:
+            note, ids = inbox.note(user or people.owner_id(), run_id, channel, thread_ts)
+        except Exception:  # noqa: BLE001 - their message matters more than the inbox
+            log.exception("could not read the inbox of %s", user)
+            return prompt
+        new_messages.extend(ids)
+        return f"{prompt}\n\n{note}" if note else prompt
+
+    resumed = await asyncio.to_thread(_resume_live, entry, engine, account, user)
     try:
         live.irun = await asyncio.to_thread(
             InteractiveRun.start,
@@ -824,17 +925,36 @@ async def start_live(client, channel: str, thread_ts: str, req, prompt: str, use
             extra,
             Herdr(),
             live.on_event,
-            ("--model", model) if model else (),
+            (*(("--model", model) if model else ()), *resumed),
             system,
+            with_inbox,
         )
     except Exception as exc:  # noqa: BLE001 - HerdrError, ValueError, OSError, ...
         log.exception("live start failed for thread=%s", thread_ts)
         LIVE.pop(thread_ts, None)
         live.task.cancel()
-        await client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=clip(f":x: Could not start the live agent:\n{code_block(str(exc), 2000)}"))
+        if getattr(exc, "maybe_started", False):
+            await client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=(
+                ":warning: The live session broke just as it took this task, so it may have done part of it. I haven't run it again, "
+                "to avoid doing it twice. Reply here and I'll check what was done and carry on."))
+            return None
+        if not by_default:
+            await client.chat_postMessage(channel=channel, thread_ts=thread_ts, text=clip(f":x: Could not start the live agent:\n{code_block(str(exc), 2000)}"))
         return False
     meta = live.irun.run.meta()
     await sessions.set_thread(thread_ts, {"run_id": meta["id"], "engine": engine, "runtime": "herdr", "user": user, "role": "full"})
+    try:  # the agent has the task: nothing from here on may read as a failure of it
+        if new_messages:
+            await asyncio.to_thread(inbox.mark, new_messages, meta["id"])
+        if resumed:
+            await asyncio.to_thread(Run(entry["run_id"]).update_meta, continued_by=meta["id"])
+        await _say_live_started(client, channel, thread_ts, live, meta, engine, bool(resumed))
+    except Exception:  # noqa: BLE001
+        log.exception("live run %s started, but saying so failed", meta["id"])
+    return True
+
+
+async def _say_live_started(client, channel: str, thread_ts: str, live: LiveThread, meta: dict, engine: str, resumed: bool) -> None:
     remote = await asyncio.to_thread(live.irun.remote_url, 8)
     links = []
     link = agent_link(meta["herdr_session"], meta["herdr_pane"])
@@ -847,11 +967,10 @@ async def start_live(client, channel: str, thread_ts: str, req, prompt: str, use
         channel=channel,
         thread_ts=thread_ts,
         text=(
-            f":computer: Live *{engine}* agent `{meta['herdr_agent']}` started in `{meta['cwd']}`.\n"
+            f":computer: Live *{engine}* agent `{meta['herdr_agent']}` {'reopened' if resumed else 'started'} in `{meta['cwd']}`.\n"
             f"Take over: " + "  ·  ".join(links)
         ),
     )
-    return True
 
 
 async def live_for(client, channel: str, thread_ts: str, entry: Optional[dict]) -> Optional[LiveThread]:
@@ -2368,7 +2487,7 @@ async def _asking_session(row: dict, user: str) -> Optional[tuple[str, str, dict
         return None
     for key in (thread, f"{thread}:{user}"):
         entry = await sessions.get_thread(key)
-        if entry and entry.get("runtime") == "headless" and _same_asker(entry, user, people.role(user)):
+        if entry and entry.get("runtime") in ("headless", "herdr") and _same_asker(entry, user, people.role(user)):
             return channel, thread, entry
     return None
 
@@ -2430,6 +2549,13 @@ async def _take_up(client, item: dict) -> None:
                 posted = await client.chat_postMessage(channel=user, text=f"About task {row['id']}, which ended ({row.get('status')}):")
             channel, ts, entry = posted["channel"], posted["ts"], None
             await asyncio.to_thread(broker.same_task, channel, ts, row["id"])
+        if claimed and (mine or {}).get("runtime") == "herdr":  # kept until the agent has it (delegated_done drops it)
+            live = await live_for(client, channel, ts, mine)
+            if live and live.irun and await live_is_open(ts, live):
+                await send_live_when_free(live, channel, ts, prompt, user)
+                return
+            if await start_live(client, channel, ts, req, prompt, user=user, entry=mine, by_default=True) is not False:
+                return
         await asyncio.to_thread(broker.drop_followup, item)  # from here the run itself survives a restart
         await run_headless(client, channel, ts, entry, req, prompt, user=user)
     finally:
@@ -2490,6 +2616,51 @@ async def trouble_scheduler(client) -> None:
             await tell_trouble(client)
         except Exception:  # noqa: BLE001 - try again shortly
             log.exception("looking for stuck runs failed")
+
+
+LIVE_TAKEN_UP = asyncio.Event()  # resume_live_runs is through: an agent that is still missing is really gone
+
+
+async def tell_unfinished(client) -> None:
+    """A new message to the owner for each task of theirs that stopped without being finished (cos/task_notices.py)."""
+    if not (NOTIFY_ENABLED and NOTIFY_USER) or pause.is_paused():
+        return  # what stopped in the last day is still due after the pause
+    for notice in await asyncio.to_thread(task_notices.due, None, DASHBOARD_URL, LIVE_TAKEN_UP.is_set()):
+        text = notice["text"]
+        try:
+            await client.chat_postMessage(channel=NOTIFY_CHANNEL or NOTIFY_USER, unfurl_links=False,
+                                          text=clip(f"<@{NOTIFY_USER}> {text}" if NOTIFY_CHANNEL else text))
+        except Exception:  # noqa: BLE001 - still due in a minute; the others must not wait for it
+            log.exception("could not tell the owner about %s", notice["run_id"])
+            continue
+        await asyncio.to_thread(task_notices.mark_told, [notice])
+
+
+async def close_idle_live(client) -> None:
+    for meta in await asyncio.to_thread(task_notices.idle_live):
+        thread_ts = meta.get("slack_thread")
+        if not thread_ts or thread_ts in BUSY:
+            continue
+        BUSY.add(thread_ts)  # no await after the check: a reply must not reach an agent that is closing
+        try:
+            live = await live_for(client, meta["slack_channel"], thread_ts, {"run_id": meta["id"], "runtime": "herdr"})
+            if (live and live.irun and live.irun.run.id == meta["id"] and await live_is_open(thread_ts, live)
+                    and await asyncio.to_thread(live.irun.close_if_idle, meta)):
+                log.info("closed live run %s: finished and idle", meta["id"])
+        except HerdrError as exc:
+            log.warning("could not close idle live run %s: %s", meta["id"], exc)
+        finally:
+            BUSY.discard(thread_ts)
+
+
+async def task_notice_scheduler(client) -> None:
+    while True:
+        await asyncio.sleep(60)
+        for step in (tell_unfinished, close_idle_live):
+            try:
+                await step(client)
+            except Exception:  # noqa: BLE001 - try again next minute
+                log.exception("%s failed", step.__name__)
 
 
 @app.action(re.compile("^a2a_work_(yes|no)$"))
@@ -2952,22 +3123,28 @@ async def handle_mention(event: dict, client) -> None:
     ok = True
     try:
         live = await live_for(client, channel, thread_ts, entry)
+        if live and live.irun and not await live_is_open(thread_ts, live):
+            live = None
         if (live and live.irun and not req.live and not req.engine and not _owner_user(user)
                 and not _same_asker(entry, user, people.role(user))):
             await client.chat_postMessage(channel=channel, thread_ts=thread_ts,
                                           text=":lock: This is someone else's live agent. Start yours with `@neo <task>` in a new thread.")
             ok = False
-        elif live and live.irun and not req.live and not req.engine:
+        elif live and live.irun and not req.live and not req.engine and not req.headless:
             # Follow-up in a live thread goes straight to the running agent.
-            await asyncio.to_thread(live.irun.send, req.prompt)
+            await send_live(live, channel, thread_ts, req.prompt, user)
         else:
             transcript = await _thread_transcript(client, channel, thread_ts, event["ts"], requester=user)
             prompt = _with_context(transcript, req.prompt)
             if req.live and restricted:
                 await client.chat_postMessage(channel=channel, thread_ts=thread_ts,
                                               text=f"_Live agents need the full role (yours: {people.role(user)}); running it headless instead._")
-            if req.live and not restricted:
-                ok = await start_live(client, channel, thread_ts, req, prompt, user=user)
+            if wants_live(req, entry, user, spoken) and not restricted:
+                ok = await start_live(client, channel, thread_ts, req, prompt, user=user, entry=entry, by_default=not req.live)
+                if ok is False and not req.live:  # the task matters more than where it runs
+                    await client.chat_postMessage(channel=channel, thread_ts=thread_ts,
+                                                  text="_I couldn't open a live session, so I'm running this in the background._")
+                    ok = await run_headless(client, channel, thread_ts, entry, req, prompt, spoken=spoken, user=user)
             else:
                 ok = await run_headless(client, channel, thread_ts, entry, req, prompt, spoken=spoken, user=user)
     except HerdrError as exc:
@@ -2985,6 +3162,13 @@ async def handle_mention(event: dict, client) -> None:
 
     await _react(client, channel, event["ts"], "eyes", remove=True)
     await _react(client, channel, event["ts"], "white_check_mark" if ok else "x")
+
+
+async def _take_up_live_runs(client) -> None:
+    try:
+        await resume_live_runs(client)
+    finally:
+        LIVE_TAKEN_UP.set()
 
 
 async def resume_live_runs(client) -> None:
@@ -3195,6 +3379,7 @@ async def main() -> None:
     await asyncio.to_thread(broker.requeue_followups)
     outbox = asyncio.create_task(broker_outbox(app.client))  # noqa: F841
     stuck = asyncio.create_task(trouble_scheduler(app.client))  # noqa: F841
+    unfinished = asyncio.create_task(task_notice_scheduler(app.client))  # noqa: F841
     mirror = asyncio.create_task(code_mirror.scheduler()) if code_mirror.enabled() else None  # noqa: F841
     stale = await asyncio.to_thread(logins.stop_orphans)  # sign-ins a previous neo process lost track of
     if stale:
@@ -3202,7 +3387,7 @@ async def main() -> None:
     chief_jobs = chief.start(app.client, NOTIFY_CHANNEL, NOTIFY_USER, DASHBOARD_URL)  # noqa: F841
     RESUMED.extend(await finish_adopted_slack_runs(app.client))  # hold the tasks so they are not collected
     await resume_moved(app.client)
-    RESUMED.append(asyncio.create_task(resume_live_runs(app.client)))
+    RESUMED.append(asyncio.create_task(_take_up_live_runs(app.client)))
     SPEAKER.set(None)  # events start as neo; each handler names whose CoS it is working for
     handler = AsyncSocketModeHandler(app, SLACK_APP_TOKEN)
     await handler.start_async()

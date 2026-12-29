@@ -1,0 +1,24 @@
+.md { white-space: normal; }
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+.md p, .md ul, .md ol, .md pre, .md blockquote, .md .md-table { margin: 0 0 10px; }
+.md ul, .md ol { padding-left: 22px; }
+.md li { margin: 3px 0; }
+.md li > p { margin: 0 0 4px; }
+.md li > ul, .md li > ol { margin: 3px 0; }
+.md li.task-list-item { list-style: none; margin-left: -20px; }
+.md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { font-size: 15.5px; line-height: 1.35; font-weight: 650; letter-spacing: -0.005em; color: var(--ink); margin: 16px 0 6px; }
+.md h1 { font-size: 18px; }
+.md h2 { font-size: 16.5px; }
+.md strong { color: var(--ink); font-weight: 650; }
+.md a, .step a, .toolbody a, .statusline a { color: var(--info); text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--info) 40%, transparent); text-underline-offset: 2px; cursor: pointer; overflow-wrap: anywhere; }
+.md a:hover, .step a:hover, .toolbody a:hover, .statusline a:hover { text-decoration-color: currentColor; }
+.md code { font: 13px var(--mono); background: var(--well); border: 1px solid var(--rule); border-radius: 4px; padding: 0 4px; overflow-wrap: anywhere; }
+.md pre { background: var(--well); border: 1px solid var(--rule); border-radius: 6px; padding: 10px 12px; overflow-x: auto; }
+.md pre code { background: none; border: 0; padding: 0; white-space: pre; overflow-wrap: normal; }
+.md blockquote { border-left: 3px solid var(--rule); padding-left: 12px; color: var(--mute); }
+.md hr { border: 0; border-top: 1px solid var(--rule); margin: 14px 0; }
+.md-table { overflow-x: auto; }
+.md table { border-collapse: collapse; font-size: 14px; }
+.md th, .md td { border: 1px solid var(--rule); padding: 4px 10px; text-align: left; vertical-align: top; }
+.md th { background: var(--well); color: var(--ink); font-weight: 600; }

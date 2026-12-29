@@ -1,0 +1,14 @@
+.settings { max-width: 620px; margin: 0 auto; padding: 28px 24px 60px; }
+.settings h1 { font-size: 22px; margin: 0 0 22px; }
+.settings section { padding: 16px 0; border-top: 1px solid var(--rule); }
+.settings h2 { font-size: 15px; font-weight: 600; margin: 0 0 10px; color: var(--ink); }
+.settings .hint { color: var(--mute); font-size: 14px; margin: 8px 0 0; max-width: 60ch; }
+.settings .ok { color: var(--ok, var(--mute)); font-size: 14px; margin: 6px 0 0; }
+.usage { display: grid; gap: 8px; font-size: 14px; color: var(--mute); }
+.usage .r { display: flex; justify-content: space-between; gap: 12px; }
+.usage .r b { color: var(--ink); font-weight: 500; }
+.usage .bar { height: 4px; background: var(--well); border-radius: 2px; overflow: hidden; margin-top: 4px; }
+.usage .bar i { display: block; height: 100%; background: var(--info); }
+.usage .hot .bar i { background: var(--warn); }
+.usage small { color: var(--faint); font-size: 12px; }
+.rail .usage { margin-top: 4px; }

@@ -1,0 +1,203 @@
+import { expect, test } from "@playwright/test";
+import { stubApi } from "./fixtures";
+
+test("home shows the verdict and the asks", async ({ page }) => {
+  await stubApi(page, []);
+  await page.goto("./#/");
+  await expect(page.getByText("2 things need you.")).toBeVisible();
+  await expect(page.getByRole("option")).toHaveCount(2);
+  await expect(page.getByText("grading run 4 of 6")).toBeVisible();
+});
+
+test("a number key waits for Undo and sends nothing when undone", async ({ page }) => {
+  const calls: string[] = [];
+  await stubApi(page, calls);
+  await page.goto("./#/");
+  await expect(page.getByRole("option")).toHaveCount(2);
+  await page.keyboard.press("1");
+  await expect(page.getByRole("status", { name: "Undo" })).toContainText("Move marker");
+  await page.getByRole("button", { name: "Undo" }).click();
+  await page.waitForTimeout(5500);
+  expect(calls).not.toContain("POST /api/home/do");
+});
+
+test("Cmd+K finds a session and opens it", async ({ page }) => {
+  await stubApi(page, []);
+  await page.goto("./#/");
+  await expect(page.getByRole("option")).toHaveCount(2);
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.getByRole("combobox").fill("nightly agents");
+  await expect(page.locator("[cmdk-item]").first()).toContainText("Nightly agents dashboard");
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(/#\/agent\/neo\/w5%3Ap1\/s2$/);
+  await expect(page.getByText("Graded run 3 of 6.")).toBeVisible();
+});
+
+test("a sent message shows before the server answers", async ({ page }) => {
+  await stubApi(page, [], { slowSendMs: 2000 });
+  await page.goto("./#/agent/neo/w5%3Ap1/s2");
+  await expect(page.getByText("Graded run 3 of 6.")).toBeVisible();
+  const box = page.getByRole("textbox", { name: "Message" });
+  await box.fill("now run the tests");
+  const started = Date.now();
+  await box.press("Enter");
+  await expect(page.getByText("now run the tests")).toBeVisible();
+  await expect(page.getByText("Sending")).toBeVisible();
+  expect(Date.now() - started).toBeLessThan(1000);
+  await expect(box).toHaveValue("");
+});
+
+test("the palette switches to the dark theme", async ({ page }) => {
+  await stubApi(page, []);
+  await page.goto("./#/");
+  await expect(page.getByRole("option")).toHaveCount(2);
+  await page.keyboard.press("ControlOrMeta+k");
+  await page.getByRole("combobox").fill("theme dark");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+});
+
+test("a phone-width window has no sideways scroll", async ({ page }) => {
+  await stubApi(page, []);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("./#/");
+  await expect(page.getByRole("option")).toHaveCount(2);
+  const wide = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth);
+  expect(wide).toBe(false);
+  await expect(page.getByRole("button", { name: /Move marker/ })).toBeVisible();
+});
+
+test("Sessions filters by status and opens a session with its summary", async ({ page }) => {
+  await stubApi(page, []);
+  await page.goto("/v2/#/");
+  await page.getByRole("link", { name: "Sessions", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Sessions" })).toBeVisible();
+  await page.getByRole("link", { name: /^Running/ }).click();
+  await expect(page).toHaveURL(/#\/sessions\/running$/);
+  await expect(page.getByRole("listitem")).toHaveCount(1);
+  await page.getByRole("listitem").first().click();
+  await expect(page.getByRole("heading", { name: "Three of six runs graded, all passing" })).toBeVisible();
+  await expect(page.locator(".side").getByText("1 of 2 done")).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/sessions\/running$/);
+});
+
+test("N opens New task, and number keys do not act on Home behind it", async ({ page }) => {
+  const calls: string[] = [];
+  await stubApi(page, calls);
+  await page.goto("./#/");
+  await expect(page.getByRole("option")).toHaveCount(2);
+  await page.keyboard.press("n");
+  const dialog = page.getByRole("dialog", { name: "New task" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("radio", { name: "Claude" }).focus();
+  await page.keyboard.press("1");
+  await expect(page.getByRole("status", { name: "Undo" })).toHaveCount(0);
+  await dialog.getByLabel("Task").fill("check the nightly build");
+  await page.keyboard.press("ControlOrMeta+Enter");
+  await expect(page).toHaveURL(/#\/agent\/neo\/w5%3Ap1$/);
+  expect(calls).toContain("POST /api/live");
+  expect(calls).not.toContain("POST /api/home/do");
+});
+
+test("Settings shows the default agent and usage", async ({ page }) => {
+  const calls: string[] = [];
+  await stubApi(page, calls);
+  await page.goto("./#/");
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Settings" })).toBeVisible();
+  await expect(page.getByRole("radio", { name: "Claude" })).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByRole("meter", { name: "7-day limit" }).first()).toHaveAttribute("aria-valuenow", "40");
+  expect(calls.filter((c) => c.startsWith("POST"))).toEqual([]);
+});
+
+test("PRs lists a failing PR and Fix CI opens the agent", async ({ page }) => {
+  const calls: string[] = [];
+  await stubApi(page, calls);
+  await page.goto("./#/");
+  await page.getByRole("link", { name: "PRs", exact: true }).click();
+  await expect(page.getByText("1 failing CI.")).toBeVisible();
+  await page.getByRole("button", { name: /flaky login test/ }).click();
+  await page.getByRole("button", { name: "Fix CI with Claude" }).click();
+  await expect(page).toHaveURL(/#\/agent\/neo\/w8%3Ap1$/);
+  expect(calls).toContain("POST /api/work/fix");
+});
+
+test("Watches: open a finding and start a task from it, filled in", async ({ page }) => {
+  const calls: string[] = [];
+  await stubApi(page, calls);
+  await page.goto("./#/");
+  await page.getByRole("link", { name: "Watches", exact: true }).click();
+  await page.getByRole("link", { name: /Login 500s on stage/ }).click();
+  await expect(page).toHaveURL(/#\/watches\/f1$/);
+  const pane = page.getByRole("region", { name: "Login 500s on stage" });
+  await expect(pane.getByText("Since 14:00 the login handler throws.")).toBeVisible();
+  await pane.getByRole("button", { name: "Start working on it" }).click();
+  const dialog = page.getByRole("dialog", { name: "New task" });
+  await expect(dialog.getByLabel("Task")).toHaveValue("Fix the login handler");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  expect(calls.filter((c) => c.startsWith("POST"))).toEqual([]);
+});
+
+test("History searches past conversations and opens one", async ({ page }) => {
+  const calls: string[] = [];
+  await stubApi(page, calls);
+  await page.goto("./#/history");
+  await expect(page.getByRole("link", { name: /Older work/ })).toBeVisible();
+  const box = page.getByRole("searchbox", { name: "Search every agent conversation" });
+  await box.fill("pages");
+  await box.press("Enter");
+  await expect(page.getByText("You: publish to pages")).toBeVisible();
+  expect(calls.filter((c) => c.startsWith("POST"))).toEqual([]);
+});
+
+test("a live run opens as its agent, where you can write to it", async ({ page }) => {
+  const calls: string[] = [];
+  await stubApi(page, calls);
+  await page.goto("./#/run/live-1");
+  await expect(page).toHaveURL(/#\/agent\/neo\/w5%3Ap1\/s2$/);
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeEnabled();
+  expect(calls).not.toContain("POST /api/runs/live-1/message");
+});
+
+test("a live run whose terminal moved on shows its log, and says how to continue", async ({ page }) => {
+  const calls: string[] = [];
+  await stubApi(page, calls);
+  await page.goto("./#/run/live-2");
+  await expect(page.getByText("This session has ended.")).toBeVisible();
+  await page.getByRole("link", { name: "Open its run" }).click();
+  await expect(page).toHaveURL(/#\/run\/live-2\/log$/);
+  await expect(page.getByRole("heading", { name: "Live run" })).toBeVisible();
+  await expect(page.getByRole("textbox", { name: "Message" })).toBeDisabled();
+  await expect(page).toHaveURL(/#\/run\/live-2\/log$/);
+  expect(calls).not.toContain("POST /api/runs/live-2/message");
+});
+
+test("the run page keeps its title in view, and its links open", async ({ page }) => {
+  await stubApi(page, []);
+  await page.goto("./#/run/20261218-120000-abcdef/log");
+  const link = page.getByRole("link", { name: "#7" });
+  await page.getByRole("button", { name: "Show more" }).click();
+  await link.scrollIntoViewIfNeeded();
+  expect(await page.locator(".convo").evaluate((el) => el.scrollTop)).toBeGreaterThan(300);
+  await expect(page.getByRole("heading", { name: "Weekly numbers" })).toBeInViewport();
+  await expect(page.getByRole("cell", { name: "pass" })).toBeVisible();
+  await page.context().route("https://example.invalid/**", (r) => r.fulfill({ body: "opened" }));
+  const [opened] = await Promise.all([page.waitForEvent("popup"), link.click()]);
+  expect(opened.url()).toBe("https://example.invalid/pull/7");
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/run.png` });
+});
+
+test("a session row opens the task, and its thread link opens Slack", async ({ page }) => {
+  await stubApi(page, []);
+  await page.goto("./#/sessions");
+  await expect(page.getByRole("listitem")).toHaveCount(3);
+  if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/sessions.png` });
+  await page.context().route("https://example.invalid/**", (r) => r.fulfill({ body: "slack" }));
+  const [opened] = await Promise.all([page.waitForEvent("popup"), page.getByRole("link", { name: "Open thread" }).first().click()]);
+  expect(opened.url()).toBe("https://example.invalid/p1");
+  await page.bringToFront();
+  await page.getByRole("listitem").first().click(); // anywhere on the row
+  await expect(page).toHaveURL(/#\/agent\/neo\/w5%3Ap1\/s2$/);
+});
