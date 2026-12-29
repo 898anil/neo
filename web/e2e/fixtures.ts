@@ -47,7 +47,7 @@ export async function stubApi(page: Page, calls: string[], opts: { slowSendMs?: 
     }
     if (url.pathname === "/api/tasks") return json(tasks);
     if (url.pathname.startsWith("/api/runs/20261218-120000-abcdef")) {
-      const meta = { id: "20261218-120000-abcdef", title: "Weekly numbers", status: "done", runtime: "headless", slack_permalink: "https://example.invalid/p2" };
+      const meta = { id: "20261218-120000-abcdef", title: "Weekly numbers", status: "done", runtime: "headless", slack_url: "https://example.invalid/p2" };
       if (!url.pathname.endsWith("/stream")) return json(meta);
       return route.fulfill({ status: 200, contentType: "text/event-stream", body: `event: window\ndata: {"from":0}\n\nevent: meta\ndata: ${JSON.stringify(meta)}\n\n`
         + RUN_EVENTS.map((e, i) => `id: ${i}\nevent: timeline\ndata: ${JSON.stringify(e)}\n\n`).join("") });

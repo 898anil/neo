@@ -118,3 +118,5 @@
 .ln.note + .ln.steps, .ln.steps + .ln.note { margin-top: -1px; }
 .ln.agent { margin-top: 8px; }
 .ln.agent .tx { color: var(--ink); }
+.before { margin-top: 6px; color: var(--mute); }
+.before summary { color: var(--info); font-size: 14px; width: fit-content; }

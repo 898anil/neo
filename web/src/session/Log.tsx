@@ -94,9 +94,17 @@ const Note = memo(function Note({ e }: { e: BoardEvent }) {
   );
 });
 
+/** A Slack task's prompt opens with the thread it was asked in: [that thread, what was asked]. cos/config.py writes it. */
+export function splitThread(body: string): [string, string] {
+  const head = "Here is the Slack thread so far (for context):", mark = "Now respond to this new message directed at you:";
+  const at = body.lastIndexOf(mark);
+  if (!body.startsWith(head) || at < 0) return ["", body];
+  return [body.slice(head.length, at).replace(/^\s*\(Speakers are Slack ids\.[^\n]*\n/, "").trim(), body.slice(at + mark.length).trim()];
+}
+
 const Prompt = memo(function Prompt({ e }: { e: BoardEvent }) {
   const [full, setFull] = useState(false);
-  const body = e.body || "";
+  const [thread, body] = splitThread(e.body || "");
   const short = cut(body, 4, 300); // you wrote it: a reminder is enough
   return (
     <div className="ln you">
@@ -104,6 +112,7 @@ const Prompt = memo(function Prompt({ e }: { e: BoardEvent }) {
       <div className="tx">
         <span className="who">You</span><Markdown text={full || !short ? body : short} />
         {short && <button type="button" className="more-btn" onClick={() => setFull(!full)}>{full ? "Show less" : "Show more"}</button>}
+        {thread && <details className="before"><summary>Thread before this</summary><Markdown text={thread} /></details>}
       </div>
     </div>
   );

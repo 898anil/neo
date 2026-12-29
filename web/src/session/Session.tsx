@@ -189,7 +189,7 @@ function RunSession({ id, log }: { id: string; log?: boolean }) {
       path={`run / ${id}`}
       digestKey={`run:${id}`}
       status={m.status}
-      slack={m.slack_permalink}
+      slack={m.slack_url}
       feed={feed as Feed<unknown>}
       actions={(
         <>
@@ -199,13 +199,13 @@ function RunSession({ id, log }: { id: string; log?: boolean }) {
         </>
       )}
       placeholder={live
-        ? (there ? "This run is live in a terminal: open its agent to write to it" : "This live run's terminal has ended. Start a new task to continue.")
+        ? (there ? "This run is live in a terminal: open its agent to write to it" : (m.slack_url ? "This live session was closed. Reply in its Slack thread to carry on." : "This live run's terminal has ended. Start a new task to continue."))
         : running ? "Neo is working. You can follow up when this turn ends." : "Follow up"}
       locked={running || live}
       notice={live && there ? <a href={there}>Open the live agent to write to it</a> : null}
       post={(prompt) => api(`/api/runs/${encodeURIComponent(id)}/message`, { method: "POST", json: { prompt } })}
       facts={[["Status", m.status], ["Mode", m.mode], ["Cost of this run", typeof m.cost_usd === "number" ? `$${m.cost_usd.toFixed(2)}` : null],
-        ["Slack", m.slack_permalink ? <a href={m.slack_permalink} target="_blank" rel="noreferrer">Thread</a> : null]]}
+        ["Slack", m.slack_url ? <a href={m.slack_url} target="_blank" rel="noreferrer">Thread</a> : null]]}
     />
   );
 }

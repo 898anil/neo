@@ -447,6 +447,12 @@ def pid_alive(pid: int | None) -> bool:
 LOOP_ACTIONS = {"mute": "muted", "close": "closed", "open": "open"}
 
 
+def page_run(meta: dict, person: bool) -> dict:
+    """A run as its page gets it: called what the lists call it, not by the thread context its prompt opens with."""
+    row = person_run(meta) if person else meta
+    return {**row, "title": fleet.run_title(row)}
+
+
 def fresh_meta(run: Run) -> dict:
     """Mark runs whose engine process vanished (for example, the server restarted) as failed."""
     meta = run.meta()
@@ -904,7 +910,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 meta = fresh_meta(run)
                 card = None if not owner and is_a2a(meta) else cards.get(f"run:{run.id}")
-                self._json({**(meta if owner else person_run(meta)), "card": card})
+                self._json({**page_run(meta, person=not owner), "card": card})
         else:
             return False
         return True
@@ -1675,7 +1681,7 @@ class Handler(BaseHTTPRequestHandler):
                     meta = fresh_meta(run)
                     snapshot = (meta["status"], meta.get("session_id"), meta.get("cost_usd"), meta.get("turns"))
                     if snapshot != last_meta:
-                        shown = person_run(meta) if person else meta
+                        shown = page_run(meta, person)
                         write(f"event: meta\ndata: {json.dumps(shown)}\n\n".encode())
                         flush()
                         last_meta = snapshot

@@ -182,6 +182,7 @@ test("the run page keeps its title in view, and its links open", async ({ page }
   await link.scrollIntoViewIfNeeded();
   expect(await page.locator(".convo").evaluate((el) => el.scrollTop)).toBeGreaterThan(300);
   await expect(page.getByRole("heading", { name: "Weekly numbers" })).toBeInViewport();
+  await expect(page.getByRole("link", { name: "Slack thread" })).toHaveAttribute("href", "https://example.invalid/p2");
   await expect(page.getByRole("cell", { name: "pass" })).toBeVisible();
   await page.context().route("https://example.invalid/**", (r) => r.fulfill({ body: "opened" }));
   const [opened] = await Promise.all([page.waitForEvent("popup"), link.click()]);

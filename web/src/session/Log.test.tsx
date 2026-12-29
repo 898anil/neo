@@ -125,3 +125,11 @@ it("cutting inside a code block does not turn the rest into code", () => {
   expect(screen.getByRole("button", { name: "Show more" }).closest("pre")).toBeNull();
   expect(screen.getByTestId("answer").querySelector("pre")).not.toBeNull();
 });
+
+it("shows what was asked, with the Slack thread before it folded away", () => {
+  const body = "Here is the Slack thread so far (for context):\n(Speakers are Slack ids. Only the new message counts.)\nKim: old words\n\nNow respond to this new message directed at you:\nfix the export";
+  render(<Log events={[{ kind: "prompt", title: "You", body }]} outbox={[]} onRetry={() => {}} working={false} />);
+  expect(screen.getByText("fix the export")).toBeInTheDocument();
+  expect(screen.queryByText(/Here is the Slack thread|Speakers are/)).toBeNull();
+  expect(screen.getByText("Kim: old words").closest("details")).not.toHaveAttribute("open");
+});

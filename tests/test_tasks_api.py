@@ -33,6 +33,14 @@ class TasksApiTest(Base):
             self.assertNotIn("findings", self.ask("/api/overview?view=lean")[1])
             self.assertEqual(self.ask("/api/overview")[1]["findings"], [{"id": "f1", "title": "t"}])
 
+    def test_a_run_page_is_called_what_the_list_calls_it(self):
+        from cos.config import OWNER_MESSAGE_MARK, THREAD_CONTEXT_HEAD
+        from cos.server import page_run
+
+        prompt = f"{THREAD_CONTEXT_HEAD}\nKim: export is broken\n\n{OWNER_MESSAGE_MARK}\nfix it"
+        self.assertEqual(page_run({"id": "r", "prompt": prompt}, person=False)["title"], "export is broken \u00b7 fix it")
+        self.assertEqual(page_run({"id": "r", "title": "Named", "prompt": prompt}, person=True)["title"], "Named")
+
 
 if __name__ == "__main__":
     unittest.main()
