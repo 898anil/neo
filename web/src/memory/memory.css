@@ -1,0 +1,16 @@
+.memory { max-width: 820px; margin: 0 auto; padding: 28px 24px 60px; }
+.memory h1 { font-size: 22px; margin: 0 0 4px; }
+.memory .sub { color: var(--mute); font-size: 14.5px; margin: 0 0 16px; }
+.memory h2 { font-size: 15px; margin: 0 0 8px; font-weight: 600; }
+.memory .count { color: var(--faint); font-weight: 400; font-size: 13.5px; }
+.memory section { padding: 14px 0; border-top: 1px solid var(--rule); }
+.memory ul { margin: 0 0 8px; padding-left: 18px; }
+.memory li { font-size: 15px; line-height: 1.5; margin: 3px 0; color: var(--ink); overflow-wrap: anywhere; }
+.memory .search { width: 100%; box-sizing: border-box; font: 15px var(--text); padding: 7px 10px; border: 1px solid var(--rule); border-radius: 6px; background: var(--paper); color: var(--ink); margin: 6px 0 10px; }
+.memory .note, .memory .empty { color: var(--faint); font-size: 13.5px; }
+.memory .ok { color: var(--mute); font-size: 14px; }
+.proposal { border: 1px solid var(--rule); border-radius: 8px; padding: 10px 12px; margin: 8px 0; font-size: 15px; }
+.proposal .kind { color: var(--faint); font-size: 12.5px; margin-bottom: 4px; }
+.proposal .why { color: var(--mute); font-size: 14px; margin: 6px 0 0; }
+.proposal .act { margin-top: 8px; font-size: 13.5px; } .proposal .done { color: var(--ok, var(--mute)); } .proposal .you { color: var(--warn); }
+.proposal .kept { font-size: 13.5px; color: var(--mute); margin-top: 6px; }

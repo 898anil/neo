@@ -1,0 +1,84 @@
+import { useEffect, useRef, useState } from "react";
+import type { TaskList } from "../api/types";
+import { usePoll } from "../api/usePoll";
+import { routeHref, SESSION_FILTERS, type SessionFilter } from "../app/router";
+import { useScrollMemory } from "../app/scrollMemory";
+import { cleanTitle, elapsed } from "../home/glance";
+import { prefetchHref } from "../session/feeds";
+import { openNewTask } from "../task/NewTask";
+import { FILTER_LABEL, inFilter, taskHref, taskKey, taskPlace } from "./list";
+import "./sessions.css";
+
+const ROUTINE_KEY = "neo.v2.routine";
+const TYPING_MS = 250;
+
+export function Sessions({ filter }: { filter: SessionFilter }) {
+  const [routine, setRoutine] = useState(() => localStorage.getItem(ROUTINE_KEY) === "1");
+  const [typed, setTyped] = useState("");
+  const [query, setQuery] = useState("");
+  const pane = useRef<HTMLDivElement>(null);
+  useScrollMemory(`sessions:${filter}`, pane);
+  useEffect(() => localStorage.setItem(ROUTINE_KEY, routine ? "1" : "0"), [routine]);
+  useEffect(() => {
+    const t = window.setTimeout(() => setQuery(typed.trim()), TYPING_MS);
+    return () => window.clearTimeout(t);
+  }, [typed]);
+  const params = new URLSearchParams({ ...(query && { q: query }), ...(routine && { automatic: "1" }) }).toString();
+  const poll = usePoll<TaskList>(`/api/tasks${params && `?${params}`}`, 10000);
+  const last = useRef<TaskList>(undefined); // the list you had stays up while a search is on its way
+  if (poll.data) last.current = poll.data;
+  const data = poll.data || last.current;
+  const all = data?.rows || [];
+  const rows = inFilter(all, filter);
+  const now = Date.now() / 1000;
+  return (
+    <div className="sessions" ref={pane}>
+      <div className="sessions-inner">
+        <div className="sessions-top">
+          <div className="sessions-head">
+            <h1>Sessions</h1>
+            <input className="find" type="search" placeholder="Search every task" value={typed} onChange={(e) => setTyped(e.target.value)} aria-label="Search every task" />
+            <button type="button" className="btn pri" onClick={() => openNewTask()}>New task</button>
+          </div>
+          <div className="filters">
+            <nav aria-label="Show">
+              {SESSION_FILTERS.map((f) => (
+                <a key={f} href={routeHref({ name: "sessions", filter: f })} aria-current={f === filter ? "page" : undefined} className={`f-${f}`}>
+                  {FILTER_LABEL[f]} <span className="num">{inFilter(all, f).length}</span>
+                </a>
+              ))}
+            </nav>
+            <label className="routine">
+              <input type="checkbox" checked={routine} onChange={(e) => setRoutine(e.target.checked)} /> Include automatic runs
+            </label>
+          </div>
+        </div>
+        {!data && !poll.error && <p className="loading">Loading sessions…</p>}
+        {!data && poll.error && <p className="empty" role="alert">Couldn't load your sessions: {poll.error.message}</p>}
+        {data && rows.length === 0 && (
+          <p className="empty">{query ? `No task matches “${query}”.` : "Nothing here."} {filter !== "all" && <a href="#/sessions">Show all sessions</a>}</p>
+        )}
+        <div className="slist" role="list" aria-busy={typed.trim() !== query || !poll.data}>
+          {rows.map((r) => (
+            <div key={taskKey(r)} role="listitem" className="srow">
+              <span className={`sdot b-${r.bucket}${r.bucket === "running" ? " pulse" : ""}`} aria-hidden />
+              <div className="what">
+                <a className="ellipsis opens" href={taskHref(r)} onPointerEnter={() => void prefetchHref(taskHref(r))}>{cleanTitle(r.title)}</a>
+                {r.line && <span className="ellipsis sline">{r.line}</span>}
+              </div>
+              <div className="where">
+                <span className="ellipsis">{taskPlace(r)}</span>
+                {r.slack && <a href={r.slack} target="_blank" rel="noreferrer">Open thread</a>}
+              </div>
+              <span className={`stat b-${r.bucket}`}>{r.word}</span>
+              <span className="cost num">{typeof r.cost === "number" && r.cost > 0 ? `$${r.cost.toFixed(2)}` : ""}</span>
+              <span className="age num">{r.at ? elapsed(Math.max(0, now - r.at)) : ""}</span>
+            </div>
+          ))}
+        </div>
+        {data && data.total > all.length && <p className="empty">Showing the {all.length} most recent of {data.total}. Search to find an older one.</p>}
+        {data && !query && data.total <= all.length && all.length > 0 && <p className="empty">These are the last two weeks. Search covers everything before that too.</p>}
+      </div>
+    </div>
+  );
+}

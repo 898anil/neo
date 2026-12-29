@@ -22,6 +22,7 @@ import re
 import threading
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -136,6 +137,11 @@ def engine_error_text(engine: str, raw: dict) -> Optional[str]:
     return None
 
 
+# herdr's refusals: the words certainly did not reach the agent. After anything else (a timeout above all) they may have.
+NOT_DELIVERED = {"agent_blocked", "agent_not_found", "pane_not_found", "workspace_not_found", "server_not_running",
+                 "agent_not_foreground", "exec_failed", "prompt_not_delivered"}
+
+
 class InteractiveRun:
     def __init__(self, run: Run, herdr: Herdr, on_event: Optional[Callable[[dict], None]] = None):
         self.run = run
@@ -147,11 +153,15 @@ class InteractiveRun:
         self._sent_prompts: list[str] = []
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
+        # What the record last said, for a watcher that takes over after a restart: a turn that ended meanwhile is news.
         self._status: Optional[str] = None
+        self._picked_up = False
         self._transcript: Optional[Path] = Path(meta["transcript_path"]) if meta.get("transcript_path") else None
         # In a person's account: neo-run's copy of the transcript (the original is in their home)
         self._mirror: Optional[Path] = self._transcript if meta.get("account") else None
         self._offset = int(meta.get("transcript_offset") or 0)
+        # A reopened conversation's transcript starts with everything said before: only what came after is this run's.
+        self._ignore_before = float(meta.get("ignore_before") or 0)
         self._started_at = time.time()
         # Set when the engine's own transcript says a turn completed (Codex task_complete).
         self._turn_completed = False
@@ -181,7 +191,9 @@ class InteractiveRun:
         on_event: Optional[Callable[[dict], None]] = None,
         agent_args: tuple[str, ...] = (),
         system: Optional[str] = None,
+        first_prompt: Optional[Callable[[str], str]] = None,
     ) -> "InteractiveRun":
+        """first_prompt: given the run's id, the words to send instead of `prompt` (which names the run)."""
         herdr = herdr or Herdr()
         herdr.ensure_server()
         # Same permission level as headless runs (NEO_MODE, default "full"): a session continued
@@ -194,6 +206,8 @@ class InteractiveRun:
         account = run.meta().get("account")  # a person's own Linux account (cos/accounts.py), else neo's
         files: dict = {}  # for an account: what neo-run writes into its private folder ({file:NAME} in argv)
         session_id = None
+        if resumed_session(engine, agent_args):
+            run.update_meta(ignore_before=time.time())
         if engine == "claude":
             agent_args = (*CLAUDE_MODE_FLAGS[mode], *agent_args)
         if engine == "claude" and account:
@@ -275,20 +289,30 @@ class InteractiveRun:
             if said.strip():  # the pane may already be gone (it closes with neo-run): what neo-run said
                 detail += f"\n\nneo-run said:\n{said.strip()}"
             run.append_event({"kind": "error", "title": "herdr failed", "body": detail, "data": {}}, 1)
-            run.update_meta(status="failed")
+            run.update_meta(status="failed", never_started=True)
             raise HerdrError(exc.code, detail) from exc
         run.update_meta(session_id=agent_session_id(agent) or session_id)
         self = cls(run, herdr, on_event)
         self._started_at = time.time() - 2
+        if first_prompt:
+            prompt = first_prompt(run.id)
         if system and engine == "codex":
             prompt = f"{system}\n\n---\n\n{prompt}"
         try:
             self._wait_until_ready()
             before = self._transcript_size()
-            self.send(prompt)
+            try:
+                self.send(prompt)
+            except HerdrError as exc:
+                if exc.code in NOT_DELIVERED:
+                    raise
+                log.warning("run %s: herdr did not say whether it took the task (%s); looking for it", run.id, exc.code)
             self._confirm_delivery(prompt, before)
-        except HerdrError:
-            self.close()  # the agent never got its task: do not leave it running in herdr
+        except Exception as exc:
+            gone = self.close("start")  # do not leave an agent running in herdr that nobody follows
+            # Whoever asked may run the task another way, but only if this agent surely never had it, or can't act on it.
+            exc.maybe_started = bool(self._sent_prompts) and not (gone and getattr(exc, "code", "") in NOT_DELIVERED)
+            run.update_meta(never_started=not exc.maybe_started)
             raise
         self.watch()
         return self
@@ -369,6 +393,10 @@ class InteractiveRun:
         meta = run.meta()
         herdr = herdr or Herdr(meta.get("herdr_session"))
         self = cls(run, herdr, on_event)
+        if "blocked" in (meta.get("status"), meta.get("agent_status")):
+            self._status, self._picked_up = "blocked", True
+        elif meta.get("status") == "running" or meta.get("agent_status") == "working":
+            self._status, self._picked_up = "working", True
         fifo = run.dir / "spec.fifo"
         if fifo.exists() or fifo.is_symlink():
             fifo.unlink()  # its feeder died with the bot that started the run; nothing will read it now
@@ -423,7 +451,7 @@ class InteractiveRun:
         turn = (meta.get("turns") or 0) + 1
         # Record the prompt before sending it, so it always precedes the "working" state
         # the watcher will see; listeners start a new turn on it.
-        self.run.update_meta(turns=turn, status="running")
+        self.run.update_meta(turns=turn, status="running", conclusion=None)
         self._turn_completed = False  # a new turn has not completed yet
         self._engine_error, self._restart_at = None, None
         if via == "auto-restart":
@@ -499,7 +527,7 @@ class InteractiveRun:
                 raw = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if isinstance(raw, dict) and any(e["kind"] == "prompt" for e in normalize(raw)):
+            if isinstance(raw, dict) and not self._said_before(raw) and any(e["kind"] == "prompt" for e in normalize(raw)):
                 return True
         return False
 
@@ -570,7 +598,18 @@ class InteractiveRun:
         text = self.herdr.read(self.name, lines=lines, source="detection")
         return "\n".join(text.rstrip().splitlines()[-lines:])
 
-    def close(self) -> None:
+    def close_if_idle(self, seen: dict) -> bool:
+        """Close a finished agent unless something happened since `seen`, the record that showed it idle."""
+        with self._send_lock:
+            now = self.run.meta()
+            if any(now.get(k) != seen.get(k) for k in ("status", "turns", "updated_at")) or self.status() not in READY_STATES:
+                return False
+            self.close("idle")
+            return True
+
+    def close(self, by: str = "person") -> bool:
+        """by: "person" (they asked), "idle" (finished and left open), "start" (it never got its task) or "lost" (its
+        terminal was gone when the next message came). False when the agent may still be there."""
         self._stop.set()
         workspace = self.run.meta().get("herdr_workspace")
         if workspace:
@@ -578,8 +617,12 @@ class InteractiveRun:
                 self.herdr.close_workspace(workspace)
             except HerdrError:
                 pass
-        self.run.update_meta(status="closed")
-        self._emit({"kind": "status", "title": "closed", "body": "", "data": {"status": "closed"}})
+        self.run.update_meta(status="closed", closed_by=by)
+        self._emit({"kind": "status", "title": "closed", "body": "", "data": {"status": "closed", "by": by}})
+        try:
+            return self.status() == "closed"
+        except HerdrError as exc:
+            return exc.code == "server_not_running"
 
     # --------------------------------------------------------------- watcher
 
@@ -590,6 +633,15 @@ class InteractiveRun:
             self.on_event(stored)
         except Exception:  # a failing listener must not kill the watcher
             pass
+
+    def _said_before(self, raw: dict) -> bool:
+        """A transcript line from before this run reopened the conversation."""
+        if not self._ignore_before:
+            return False
+        try:
+            return datetime.fromisoformat(str(raw.get("timestamp")).replace("Z", "+00:00")).timestamp() < self._ignore_before
+        except ValueError:
+            return False
 
     def _tail(self) -> None:
         if self._transcript is None:
@@ -628,7 +680,7 @@ class InteractiveRun:
                 raw = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if not isinstance(raw, dict):
+            if not isinstance(raw, dict) or self._said_before(raw):
                 continue
             error = engine_error_text(self.engine, raw)
             if error is not None:
@@ -648,7 +700,7 @@ class InteractiveRun:
                     # Typed in the dashboard or the terminal: a new turn all the same.
                     self._auto_restarts, self._restarts_since_human, self._gave_up, self._restart_at = 0, 0, False, None
                     turns = (self.run.meta().get("turns") or 0) + 1
-                    self.run.update_meta(turns=turns, status="running")
+                    self.run.update_meta(turns=turns, status="running", conclusion=None)
                     event["data"] = {**(event.get("data") or {}), "via": "elsewhere"}
                 if event["kind"] == "session":
                     continue
@@ -777,6 +829,10 @@ class InteractiveRun:
                 elif state in READY_STATES and (previous in ("working", "blocked", "unknown") or self._turn_completed):
                     data["last_text"] = self._last_text()
                     data["turn_completed"] = True
+                    # As a headless run's (runner.py): where this turn left the task, for the task list and notices.
+                    self.run.update_meta(conclusion=conclusion.status_of(data["last_text"]))
+                if self._picked_up:
+                    data["picked_up"], self._picked_up = True, False
                 self.run.update_meta(status=STATUS_MAP.get(state, "running"), agent_status=state)
                 self._emit({"kind": "status", "title": state, "body": body, "data": data})
             if state in READY_STATES:

@@ -182,6 +182,7 @@ The home screen on desktop and phone (demo data). To set it up, see [Install](#i
 | `@neo claude <task>` / `@neo codex <task>` | Pick the engine. |
 | `@neo cwd=~/path/to/repo <task>` | Pick the working folder. |
 | `@neo live claude <task>` | A real interactive agent in herdr. The thread gets links to take it over from the dashboard, the Claude app or a terminal. |
+| `@neo headless: <task>` | Runs it in the background. The owner's own tasks are live unless you say this. |
 | reply `@neo <message>` | Continue the same session. |
 | `@neo stop` / `status` / `close` | Interrupt it, check on it, or end it. |
 | `@neo approve` / `deny` / `keys 2 enter` | Answer a live agent that's waiting. |
@@ -475,6 +476,8 @@ All settings are in `.env` (see `.env.example`). The ones you're most likely to 
 | `NEO_DEFAULT_ENGINE` | `claude` or `codex` (the dashboard setting overrides it) |
 | `NEO_MODE` | `full` (no approval prompts, the default), `edit`, `readonly` |
 | `NEO_NOTIFY`, `NEO_NOTIFY_MIN_WORK_SECONDS`, `NEO_NOTIFY_JUDGE` | Turn pings off; how long an agent must have worked before its finish can ping; which engine judges finished turns (`claude` default, `codex`, or `off` to ping every time) |
+| `NEO_SLACK_LIVE` | `1` (default): the owner's Slack tasks start as live agents, or run headless when one can't start. `0`: headless unless you say `live` |
+| `NEO_LIVE_IDLE_HOURS` | A task that went live by default and finished is closed after this many idle hours (default 12, `0` never). A reply in its thread reopens the conversation |
 | `NEO_STUCK_MINUTES` | How long an agent can sit idle before you're pinged (default 15) |
 | `NEO_MEMORY_DIR` | Where memory lives |
 | `NEO_BRIEF_AT` | Brief time, or `off` |

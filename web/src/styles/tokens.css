@@ -1,0 +1,30 @@
+/* One set of tokens: light by default, dark from the system or from data-theme. State colours mark state; --acc marks where you are and what to press. */
+:root {
+  --paper: #eef0f4; --pane: #ffffff; --well: #f6f7fa;
+  --ink: #101218; --ink2: #2f333b; --mute: #565c67; --faint: #8b919c;
+  --rule: #dcdfe6; --sel: #e6e9fc; --selink: #2a37b8;
+  --err: #c92a1f; --warn: #a35f00; --info: #2a5fd0; --ok: #1f7a46;
+  --acc: #3d4fe0; --acc-ink: #ffffff; --acc-soft: #e9ebfd;
+  --pri-bg: var(--acc); --pri-ink: var(--acc-ink);
+  --text: "Hanken Grotesk", system-ui, sans-serif;
+  --mono: "Fragment Mono", ui-monospace, monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --paper: #16181d; --pane: #1e2128; --well: #1a1d23;
+    --ink: #f1f2f5; --ink2: #d3d6dd; --mute: #a2a8b3; --faint: #737a86;
+    --rule: #2f333c; --sel: #262c4a; --selink: #b8c2ff;
+    --err: #f2776c; --warn: #f0b54a; --info: #86aef5; --ok: #6fcf97;
+    --acc: #8f9cff; --acc-ink: #10122a; --acc-soft: #252a4d;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --paper: #16181d; --pane: #1e2128; --well: #1a1d23;
+  --ink: #f1f2f5; --ink2: #d3d6dd; --mute: #a2a8b3; --faint: #737a86;
+  --rule: #2f333c; --sel: #262c4a; --selink: #b8c2ff;
+  --err: #f2776c; --warn: #f0b54a; --info: #86aef5; --ok: #6fcf97;
+  --acc: #8f9cff; --acc-ink: #10122a; --acc-soft: #252a4d;
+  color-scheme: dark;
+}

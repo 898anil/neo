@@ -30,7 +30,7 @@ class CloseActionTest(unittest.TestCase):
             fleet.act("neo", "w14:p1", "close")
         herdr.close_workspace.assert_called_once_with("w14")
         Run.assert_called_once_with("r1")
-        run.update_meta.assert_called_once_with(status="closed")
+        run.update_meta.assert_called_once_with(status="closed", closed_by="person")
 
     def test_close_without_a_run_still_closes_the_pane(self):
         herdr = mock.Mock()

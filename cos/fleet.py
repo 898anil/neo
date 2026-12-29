@@ -99,9 +99,10 @@ def agent_transcript(item: dict) -> Optional[Path]:
 
 
 def _run_index() -> dict[tuple, dict]:
-    """(herdr session, agent name) -> run meta, for agents the bot started."""
+    """(herdr session, agent name) -> run meta, for agents the bot started. Open ones however old: 200 runs is about a
+    day, and an agent without its run loses its title and its Slack thread."""
     index = {}
-    for meta in list_runs(200):
+    for meta in list_runs(200, include_live=True):
         if meta.get("runtime") == "herdr" and meta.get("herdr_agent"):
             index[(meta.get("herdr_session"), meta["herdr_agent"])] = meta
     return index
@@ -147,7 +148,8 @@ def _agent_row(session: str, agent: dict, runs: dict) -> dict:
         "created_at": (run or {}).get("created_at"),
     }
     names = titles.read()
-    row["title"] = names.get(_seen_key(row)) or names.get(_title_pane_key(session, agent)) or row["title"]
+    given = names.get(_seen_key(row)) or names.get(_title_pane_key(session, agent))
+    row["title"], row["renamed"] = given or row["title"], bool(given)
     row["attention"], row["reason"] = attention(row, run)
     return row
 
@@ -417,13 +419,25 @@ def mine(runs: list[dict], viewer: Optional[str]) -> list[dict]:
     return [m for m in runs if owns(viewer, m.get("slack_user"))]
 
 
+def _recent_runs(viewer: Optional[str]) -> list[dict]:
+    """The newest runs, and every task a person started that was active in the last day: 60 runs is only a few hours of
+    scheduled checks and alerts, and a task that needs its person must not drop off their home with them."""
+    from .tasks import is_task, touched
+
+    since = time.time() - 86400
+    newest = mine(list_runs(60, include_running=True), viewer)
+    have = {m["id"] for m in newest}
+    more = list_runs(1000, match=lambda m: is_task(m) and owns(viewer, m.get("slack_user")) and touched(m) >= since)
+    return sorted(newest + [m for m in more if m["id"] not in have], key=lambda m: m["id"], reverse=True)
+
+
 def overview(viewer: Optional[str] = EVERYONE) -> dict:
     """viewer: whose dashboard this is (see owns()). Live agents run in the owner's account, so only the
     owner (or EVERYONE) sees them."""
     from .people import is_owner
 
     rows = agents() if viewer == EVERYONE or is_owner(viewer) else []
-    runs = [{**m, "title": run_title(m)} for m in mine(list_runs(60, include_running=True), viewer)
+    runs = [{**m, "title": run_title(m)} for m in _recent_runs(viewer)
             if m.get("runtime", "headless") == "headless" or m.get("status") != "closed"]
     counts = {}
     for row in rows:
@@ -622,7 +636,7 @@ def act(session: str, pane_id: str, action: str, text: str = "", keys: Optional[
         run = _run_index().get((session, agent.get("name")))
         if run:
             from .runner import Run
-            Run(run["id"]).update_meta(status="closed")
+            Run(run["id"]).update_meta(status="closed", closed_by="person")
     elif action == "rename":
         # An empty name goes back to the agent's own terminal title.
         title = clean_title(text)
