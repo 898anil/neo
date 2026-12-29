@@ -68,6 +68,8 @@ class ProgressTest(unittest.TestCase):
         self.assertIn("1 step", out)
         self.assertIn("`Bash` ls '-la'  :x:", out)
         self.assertIn("$0.25", out)
+        p.add({"kind": "result", "body": "All good", "data": {"cost_usd": 0.4}})  # a running total
+        self.assertIn("$0.40", p.render("done"))
         self.assertIn("<http://mini:8788/#20260929-120000-abcdef|full trace>", out)
         self.assertEqual(p.final, "All good")
 

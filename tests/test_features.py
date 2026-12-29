@@ -220,7 +220,7 @@ class SurvivesRestartTest(unittest.TestCase):
             # What execute() does, then the bot "dies" before following it.
             with raw.open("ab") as out:
                 proc = subprocess.Popen([str(fake)], stdout=out, stderr=subprocess.DEVNULL, start_new_session=True)
-            run.update_meta(status="running", turns=1, pid=proc.pid, raw_offset=0, cost_before_turn=0.0)
+            run.update_meta(status="running", turns=1, pid=proc.pid, raw_offset=0)
             # A new bot process adopts it.
             events = []
             meta = runner.Run(run.id).adopt(events.append)

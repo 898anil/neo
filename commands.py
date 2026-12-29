@@ -225,8 +225,8 @@ class Progress:
         elif kind == "result":
             if event.get("body"):
                 self.final = event["body"]
-            if data.get("cost_usd") is not None:
-                self.cost = (self.cost or 0) + data["cost_usd"]
+            if data.get("cost_usd"):
+                self.cost = data["cost_usd"]  # the conversation's running total, not this result's share (cos/costs.py)
         elif kind == "error":
             self.errors.append(f"{event['title']}: {_one_line(event.get('body', ''), 300)}")
         elif kind == "status":
