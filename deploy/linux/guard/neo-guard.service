@@ -1,0 +1,17 @@
+[Unit]
+Description=neo guard (health checks, runaway processes)
+After=network-online.target neo.service
+Wants=network-online.target
+
+[Service]
+Type=notify
+ExecStart=/usr/bin/python3 -I /usr/local/sbin/neo-guard
+Restart=always
+RestartSec=10
+WatchdogSec=180
+OOMScoreAdjust=-900
+MemoryMax=200M
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
