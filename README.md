@@ -398,7 +398,7 @@ Dash  ─┼─▶ app.py (Socket Mode) ─▶ cos/ ──┤
 | `cos/server.py`, `cos/static/index.html` | The dashboard. `python -m cos` is also a CLI. |
 | `cos/zeroshot.py` | A change written by one agent and accepted by independent reviewers ([zeroshot](https://zeroshot.sh)) before neo opens the PR |
 | `prompts/slack-agent.md`, `prompts/brief.md` | Every agent's standing instructions; the brief's instructions |
-| `deploy/` | Installers (`install.sh` for macOS/launchd, `install-linux.sh` for systemd), `switch.sh` to move between machines, `linux/` helpers (`neo-run`, `neo-account`, `neo-ask`, sudoers) |
+| `deploy/` | Installers (`install.sh` for macOS/launchd, `install-linux.sh` for systemd), `switch.sh` to move between machines, `linux/` helpers (`neo-run`, `neo-account`, `neo-ask`, sudoers), `linux/guard/` (memory limits, health checks and freeze recovery for a shared server) |
 
 ### Rules the code relies on (read these before changing anything)
 

@@ -1,0 +1,37 @@
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -x /usr/local/bin/neo-notice-hook ] || /usr/local/bin/neo-notice-hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -x /usr/local/bin/neo-notice-hook ] || /usr/local/bin/neo-notice-hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "[ ! -x /usr/local/bin/neo-notice-hook ] || /usr/local/bin/neo-notice-hook",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

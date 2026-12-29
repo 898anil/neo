@@ -1,0 +1,10 @@
+[Unit]
+Description=Kernel watchdog that reboots the server when it freezes
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/modprobe softdog
+
+[Install]
+WantedBy=multi-user.target
