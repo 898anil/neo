@@ -677,6 +677,11 @@ def _ask(run_id: str, question: str, tried: str, to: Optional[str], deadline: fl
         files = a2a_files.claim(run_id, files)
     except ValueError as exc:
         return {"status": "refused", "text": str(exc)}
+    return _route_ask(run_id, meta, asker, chain, question, tried, to, deadline, files)
+
+
+def _route_ask(run_id, meta, asker, chain, question, tried, to, deadline, files):
+    """Shared routing, limits, decisions and screening after ingress authorization."""
     request_id = secrets.token_hex(6)
     why = _reserve(asker, request_id, chain)
     if why:
@@ -699,6 +704,23 @@ def _ask(run_id: str, question: str, tried: str, to: Optional[str], deadline: fl
         return out
     finally:
         _release(request_id)
+
+
+def ask_external(principal, root, question, tried, to=None, wait=ANSWER_SECONDS):
+    """Route an already authenticated and authorized external principal's question."""
+    from . import people
+
+    question, tried = str(question or "").strip(), str(tried or "").strip()
+    if not people.valid_user(principal) or people.role(principal) == "blocked":
+        return {"status": "refused", "text": "This principal cannot ask."}
+    if not question:
+        return {"status": "refused", "text": "Ask one self-contained question."}
+    if _too_long(question, tried):
+        return {"status": "refused", "text": _too_long(question, tried)}
+    if len(tried) < MIN_TRIED:
+        return {"status": "refused", "text": "Try to resolve it yourself first and say what you tried."}
+    return _route_ask(None, {}, principal, {"root": root, "via": [principal]}, question,
+                      tried, to, time.monotonic() + wait, None)
 
 
 def _exchange(request_id: str, chain: dict, asker: str, target: str, question: str, tried: str, wait: float,
