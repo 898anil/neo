@@ -22,7 +22,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import conclusion
+from . import conclusion, costs
 from .events import normalize
 
 ENGINES = ("claude", "codex")
@@ -473,13 +473,12 @@ class Run:
         except Exception:
             self.update_meta(status="failed", pid=None)
             raise
-        self.update_meta(pid=self._proc.pid, raw_offset=offset, cost_before_turn=meta.get("cost_usd") or 0.0,
-                         turn_started_at=time.time())
+        self.update_meta(pid=self._proc.pid, raw_offset=offset, turn_started_at=time.time())
         if self._cancelled:  # stop requested while we were starting
             self._kill(self._proc.pid)
-        return self._follow(emit, turn, engine, offset, meta.get("cost_usd") or 0.0, time.time(), proc=self._proc)
+        return self._follow(emit, turn, engine, offset, time.time(), proc=self._proc)
 
-    def _follow(self, emit, turn: int, engine: str, offset: int, cost: float, started: float,
+    def _follow(self, emit, turn: int, engine: str, offset: int, started: float,
                 proc: Optional[subprocess.Popen] = None, pid: Optional[int] = None) -> dict:
         """Read the engine's output file as it grows until the engine exits, then record the outcome.
         Works for an engine we started (proc) and for one a previous bot process started (pid)."""
@@ -529,7 +528,6 @@ class Run:
                                 last_text = event["body"]
                             if event["kind"] in ("result", "error") and "cost_usd" in data:
                                 saw_result = True
-                                cost += data.get("cost_usd") or 0.0
                             emit(self.append_event(event, turn))
                     if time.monotonic() - last_save > 1:
                         last_save = time.monotonic()
@@ -573,10 +571,15 @@ class Run:
                 timing = _timing.summarize(self.dir)
             except Exception:  # noqa: BLE001 - timing is observability, never blocks a turn
                 timing = None
+            cost = {}
+            try:
+                cost = {"cost_usd": costs.of_run(self.dir)}
+            except Exception:  # noqa: BLE001 - the outcome is worth more than its cost; the last cost stays
+                pass
             final = self.update_meta(
                 status=status,
                 pid=None,
-                cost_usd=round(cost, 4),
+                **cost,
                 raw_offset=offset,
                 last_turn_seconds=round(time.time() - started, 1),
                 timing=timing,
@@ -592,7 +595,7 @@ class Run:
         if meta.get("runtime", "headless") != "headless" or meta["status"] != "running" or not pid_alive(meta.get("pid")):
             return None
         return self._follow(on_event or (lambda _e: None), meta.get("turns") or 1, meta["engine"],
-                            int(meta.get("raw_offset") or 0), float(meta.get("cost_before_turn") or 0.0),
+                            int(meta.get("raw_offset") or 0),
                             float(meta.get("turn_started_at") or time.time()), pid=meta["pid"])
 
     @staticmethod

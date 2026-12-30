@@ -234,6 +234,16 @@ class HeadlessAutoRestartTest(unittest.TestCase):
         events = []
         return run, run.execute(on_event=events.append), events
 
+    def test_a_follow_up_does_not_count_the_conversations_total_twice(self):
+        run, meta, _ = self.run_with_mode("drop")
+        self.assertEqual(meta["cost_usd"], 0.01)
+        self.assertEqual(run.execute("and now?")["cost_usd"], 0.01, "the engine reported the same running total again")
+
+    def test_a_cost_that_cannot_be_read_does_not_lose_the_outcome(self):
+        with patch.object(runner.costs, "of_run", side_effect=OSError("disk")):
+            _, meta, _ = self.run_with_mode("drop")
+        self.assertEqual((meta["status"], meta["pid"]), ("done", None))
+
     def test_auth_error_is_not_retried(self):
         _, meta, events = self.run_with_mode("auth")
         self.assertEqual(meta["status"], "failed")
