@@ -1168,6 +1168,10 @@ class Handler(BaseHTTPRequestHandler):
         meta = self._a2a_run(run_id)
         if meta is None:
             return None
+        if body.get("mailbox"):
+            from . import mailbox_connector
+            request = {key: body.get(key) for key in ("mailbox", "peer", "question", "tried", "request_id")}
+            return self._json(mailbox_connector.dispatch_outbound(meta, request))
         if body.get("slack"):
             return self._slack_read(meta, body)
         if "shared_drive" in body:

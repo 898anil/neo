@@ -760,26 +760,51 @@ def _exchange(request_id: str, chain: dict, asker: str, target: str, question: s
         return {"status": "denied", "text": f"{target_name}'s CoS declined: {result.get('reason') or 'not something it shares'}",
                 "by": target_name}
     # ask_owner, a flagged reply, or no usable answer: the owner decides; the asker hears back by DM
+    mailbox = None
+    if chain.get("root", "").startswith("mailbox:"):
+        try:
+            value = json.loads(chain["root"][len("mailbox:"):])
+            if isinstance(value, list) and len(value) == 2 and all(isinstance(v, str) and v for v in value):
+                mailbox = value
+        except (TypeError, ValueError):
+            pass
     STATE.update(lambda d: d.setdefault("waiting", {}).update({request_id: {**entry, "via": chain["via"], "draft": text, "since": time.time(),
-                                                                                 "at": origin(meta)}}))
+                                                                                 "at": origin(meta), "mailbox": mailbox}}))
     _log({**entry, "decision": "ask_owner"})
     _notify(target, f":raising_hand: {who}'s CoS asks: _{_safe(_short(question, 600))}_{sent}\nWhat they tried: {_safe(_short(tried, 200))}\n"
                     f"Why I'm asking you: {_safe(_short(result.get('reason') or 'not sure it is mine to share', 300))}\n"
                     "My whole draft reply is below; *Send my draft* sends exactly that.", request_id, buttons=True,
             draft=text or "(no draft)")
+    destination = "through the mailbox" if mailbox else "in Slack"
     return {"status": "pending", "by": target_name,
             "text": f"{target_name}'s CoS is checking with {target_name}; the answer will come "
-                    + ("to you" if len(chain["via"]) < 2 else "to the person you are helping") + " in Slack. Carry on without it, and report it as pending."}
+                    + ("to you" if len(chain["via"]) < 2 else "to the person you are helping") + f" {destination}. Carry on without it, and report it as pending."}
 
 
 def resolve(request_id: str, by: str, send: bool) -> Optional[dict]:
     """The answerer's owner decides an escalated request: send the draft, or decline."""
     from . import people
 
-    item = STATE.update(lambda d: (d.get("waiting") or {}).pop(request_id, None)
-                        if ((d.get("waiting") or {}).get(request_id) or {}).get("target") == by else None)
+    def take(d):
+        waiting = d.get("waiting") or {}
+        item = waiting.get(request_id)
+        if not item or item.get("target") != by:
+            return None
+        item = waiting.pop(request_id)
+        if item.get("mailbox"):
+            peer, incoming_id = item["mailbox"]
+            answer = {"status": "answered" if send and item.get("draft") else "denied",
+                      "text": item["draft"] if send and item.get("draft") else "The owner declined to share this answer."}
+            d.setdefault("mailbox_outbox", []).append({"peer": peer, "request_id": incoming_id,
+                "message_id": "neo-reply-" + request_id, "body": json.dumps(answer, ensure_ascii=False)})
+        return item
+
+    item = STATE.update(take)
     if not item:
         return None
+    if item.get("mailbox"):
+        _log({**{k: item[k] for k in ("id", "asker", "target", "question")}, "decision": "sent" if send else "declined"})
+        return item
     # by DM to the asker: the answerer agreed to share with them, not with the channel they asked from
     text = (f":incoming_envelope: <@{by}>'s CoS answered your question _{_safe(_short(item['question']))}_:\n{item['draft']}"
             if send and item.get("draft") else f"<@{by}> declined to share that (_{_safe(_short(item['question']))}_).")
