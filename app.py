@@ -2366,12 +2366,14 @@ def watches_digest(user: Optional[str] = None) -> str:
     head = f"Watching: {', '.join(active) or 'nothing (add watches in the dashboard, Work tab)'}."
     if not rows:
         return f"{head}\n\nNothing open."
-    return (f"{head}\n\n**Open findings**\n{findings_markdown(rows[:15])}\n\n"
-            "Reply `@neo live fix 2` (or any instruction) in this thread to start an agent on one.")
+    return (f"{head}\n\n**Open findings**\n{findings_markdown(rows[:5])}\n\n"
+            + (f"{len(rows) - 5} more are on the Watches page.\n\n" if len(rows) > 5 else "")
+            + "Reply `@neo live fix 2` (or any instruction) in this thread to start an agent on one.")
 
 
 def watch_checked(client, loop):
-    """Post what a watch found: new problems (not low severity), or that a scheduled check broke."""
+    """Post what a watch found, or that a scheduled check broke. Only high severity interrupts the owner: the rest is in
+    the morning brief and on the Watches page. Someone else's own watch has no brief, so its medium ones are posted too."""
     def notify(watch: dict, meta: dict, new: list[dict]) -> None:
         personal = bool(watch.get("owner")) and not people.is_owner(watch["owner"])  # someone's own watch: their DM
         chief.finding_loops(new, owner=watch["owner"] if personal else None)  # followed up on their own home
@@ -2389,11 +2391,11 @@ def watch_checked(client, loop):
             link = f" [Open the run]({DASHBOARD_URL}/#{meta['id']})." if DASHBOARD_URL else ""
             text = f"{mention}The **{watch['name']}** watch could not finish its check ({meta['status']}).{link}"
         else:
-            worth = [f for f in new if f["severity"] != "low"]
+            worth = [f for f in new if f["severity"] == "high" or (personal and f["severity"] == "medium")]
             if not worth:
                 return
             noun = "problem" if len(worth) == 1 else "problems"
-            text = (f"{mention}**{watch['name']}** found {len(worth)} new {noun}\n\n{findings_markdown(worth)}\n\n"
+            text = (f"{mention}**{watch['name']}** found {len(worth)} {noun}\n\n{findings_markdown(worth)}\n\n"
                     "Reply `@neo live fix 1` (or any instruction) in this thread to start an agent on one.")
         speaker = watch["owner"] if personal else people.owner_id()
         asyncio.run_coroutine_threadsafe(as_cos(speaker, post_markdown(client, where, None, text)), loop)
@@ -2730,6 +2732,9 @@ async def watch_scheduler(client) -> None:
     watches.on_checked = watch_checked(client, asyncio.get_running_loop())
     while True:
         try:
+            closed = await asyncio.to_thread(watches.sweep)
+            if closed:
+                log.info("closed %d findings not seen for %d days", closed, watches.CLOSE_DAYS)
             for watch in await asyncio.to_thread(watches.due):
                 if watch.get("owner") and not await may_use(client, watch["owner"]):
                     continue  # blocked, off the allowlist, a guest now or gone: their watch waits

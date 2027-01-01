@@ -23,6 +23,10 @@ export function countBySeverity(all: Finding[]): Record<(typeof SEVERITIES)[numb
   return n;
 }
 
+// What Watches opens with: a handful that matter. Low ones are only in the full list.
+export const TOP = 5;
+export const topFindings = (all: Finding[]): Finding[] => pickFindings(all, {}).filter((f) => f.severity !== "low").slice(0, TOP);
+
 export const findingWork = (f: Finding) =>
   f.work?.session && f.work.pane_id ? `#/agent/${encodeURIComponent(f.work.session)}/${encodeURIComponent(f.work.pane_id)}`
     : f.work?.run_id ? `#/run/${encodeURIComponent(f.work.run_id)}` : null;

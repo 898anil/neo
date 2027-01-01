@@ -45,8 +45,10 @@ def finding_loops(new: list[dict], owner: Optional[str] = None) -> None:
     try:
         for f in new:
             if f.get("severity") in ("high", "critical"):
-                loops.open_loop("finding", f"finding:{f['id']}", f.get("title") or "Finding", {"source": f.get("link") or ""},
-                                owner=owner)
+                loop = loops.open_loop("finding", f"finding:{f['id']}", f.get("title") or "Finding", {"source": f.get("link") or ""},
+                                       owner=owner)
+                if loop["status"] == "closed":  # it was closed with its finding, which is back
+                    loops.set_status(loop["id"], "open")
     except Exception:  # noqa: BLE001 - never break the findings notification that called us
         log.exception("could not open loops for findings")
 

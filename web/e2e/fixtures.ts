@@ -58,6 +58,9 @@ export async function stubApi(page: Page, calls: string[], opts: { slowSendMs?: 
     if (url.pathname === "/api/sessions") return json({ searched: 30, total: 900, results: [
       { path: "/p/old-1", engine: "claude", mtime: 1797600000, title: url.searchParams.get("q") ? "Pages bucket setup" : "Older work", cwd: "/home/me/code", repo: "code",
         hits: url.searchParams.get("q") ? [{ who: "you", text: "publish to pages", ts: 1 }] : [] }] });
+    if (url.pathname === "/api/findings/f1" && method === "GET") return json({ id: "f1", watch_id: "sentry", watch: "Sentry", title: "Login 500s on stage",
+      what: "Since 14:00 the login handler throws.", evidence: "40 events", severity: "high", status: "new", first_seen: "2026-12-18T14:00:00Z",
+      last_seen: "2026-12-18T18:00:00Z", task: "Fix the login handler", cwd: "/home/me/code", in_repo: false, work: null });
     if (url.pathname === "/api/watches" && method === "GET") return json({
       watches: [{ id: "sentry", name: "Sentry", every: 120, hours: "work", enabled: true, instructions: "New Sentry issues", running: false, open: 1,
         last_run: { id: "r-w1", status: "done", created_at: "2026-12-18T18:01:55Z", watch_summary: "1 new issue" } }],

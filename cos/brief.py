@@ -13,11 +13,12 @@ import threading
 from datetime import datetime
 from typing import Callable, Optional
 
-from . import accounts, fleet
+from . import accounts, fleet, people
 from .config import owner_fields, read_prompt, workdir
 from .runner import Run, claude_available, list_runs
 
 _lock = threading.Lock()
+FINDINGS_SHOWN = 3
 
 
 def _agents_summary() -> str:
@@ -40,16 +41,20 @@ def _findings_summary() -> str:
     from . import watches
 
     try:
-        rows = watches.open_findings()
+        rows = [f for f in watches.open_findings(people.owner_id() or "*") if f["severity"] != "low"]
     except Exception:  # noqa: BLE001
         return ""
+    days = 3 if datetime.now().weekday() == 0 else 1  # no brief at the weekend
+    fixed = [f["title"] for f in watches.closed_findings(people.owner_id() or "*")
+             if f["severity"] == "high" and f["status"] == "resolved" and watches._age_days(f, "status_at") <= days]
+    done = f"\n\nSerious problems my watches checked again and closed as fixed (one line under Production): {'; '.join(fixed[:5])}." if fixed else ""
     if not rows:
-        return "\n\nMy watches (Sentry, logs, CI) have no open findings."
-    lines = ["", "", "Open findings from my watches (already checked; mention the important ones under Production):"]
-    for f in rows[:12]:
+        return "\n\nMy watches (production, costs, CI) have nothing that needs me." + done
+    lines = ["", "", "From my watches (already checked; put these under Production, in this order, and no others from Sentry or logs):"]
+    for f in rows[:FINDINGS_SHOWN]:
         state = "an agent is on it" if f["status"] == "working" else "new"
-        lines.append(f"- [{f['severity']}] {f['title']} ({f['watch']}, {state}) {f.get('link') or ''}".rstrip())
-    return "\n".join(lines)
+        lines.append(f"- [{f['severity']}] {f['title']} ({f['watch']}, {state}, last seen {f['last_seen'][:10]}) {f.get('link') or ''}".rstrip())
+    return "\n".join(lines) + done
 
 
 def running() -> Optional[dict]:

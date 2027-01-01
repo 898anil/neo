@@ -266,18 +266,23 @@ remembered. A failed memory write never breaks the task.
 
 ## Watches and the morning brief
 
-A **watch** is a standing check that runs on a schedule. The built-in watches are *Sentry* (new and
-regressed issues), *Production errors* (`gcloud logging` on `NEO_GCP_PROD_PROJECT`) and *CI on
-main* (off by default). They run every 2 hours during work hours. You can add your own in plain words.
+A **watch** is a standing check that runs on a schedule. The built-in watches are *Production* (new and
+regressed Sentry issues, and the error logs of `NEO_GCP_PROD_PROJECT`) and *CI on main* (off by default).
+Production runs twice each workday. You can add your own in plain words.
 
 Each check is a headless Claude run that **can only read**. Its tools are limited with
 `--allowedTools`, and Sentry's `update_issue` is refused. It answers in a fixed JSON shape
 (`--json-schema`), so every finding has a severity, what happened and its impact, evidence, a
 link, the repo and a suggested next step. The same problem found twice is reported once.
 
-Findings show up on **Now**. *Start working on it* opens a live agent on a new branch in the right
-repo, with the suggested fix as its task. Findings that aren't low severity also go to Slack, where
-you can reply `@neo live fix 1`.
+**Watches** opens with five findings at most. *Fix* opens a live agent on a new branch in the right repo,
+with the suggested fix as its task. *Later* brings it back at a time you pick. *Ignore* hides it unless it
+gets clearly worse. Only high severity goes to Slack at once, where you can reply `@neo live fix 1`; the
+morning brief has the three that matter most.
+
+Findings close by themselves. One not seen for 7 days is looked at again, and closes only with proof that
+it is fixed. A low or medium one not seen for 14 days closes. A closed problem that comes back is reported
+again, and *Closed lately* shows what closed and why.
 
 The **morning brief** (weekdays at `NEO_BRIEF_AT`, default 08:30) reads your calendar, mail, Slack,
 GitHub, Sentry, agents and open findings, and writes one page about the day. Its instructions are

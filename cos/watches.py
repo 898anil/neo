@@ -6,17 +6,25 @@ Claude's own permission system (--allowedTools; anything else is refused), and i
 fixed JSON shape (--json-schema), so findings are data rather than prose to scrape. Each check is
 an ordinary run (kind "watch") and shows in History with every step it took.
 
+A finding does not stay open for ever. One not seen for RECHECK_DAYS is looked at again by its own watch, which closes
+it only with proof, and a low or medium one that look did not find either closes after CLOSE_DAYS (sweep): "nobody
+looked" is never taken for "not seen". A closed problem
+that comes back is a new one again; one the person ignored comes back only when it got clearly worse.
+
 Files in COS_HOME: watches.json (what to watch), findings.json (what was found, by id).
 """
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import logging
 import os
 import re
 import threading
+import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Callable, Optional
@@ -26,10 +34,16 @@ from . import system_watches
 from .config import workdir
 from .runner import Run, claude_available, cos_home, list_runs, now_iso
 
-EVERY = (30, 60, 120, 240, 1440)  # minutes
+EVERY = (30, 60, 120, 240, 360, 1440)  # minutes; 360 in work hours is twice a day, 08:00 and 14:00
 HOURS = ("work", "always")  # work: Monday to Friday, 08:00 to 20:00 local time
 SEVERITIES = ("high", "medium", "low")
 OPEN = ("new", "working")
+RECHECK_DAYS = 7
+CLOSE_DAYS = 14
+RECHECK_MOST = 8  # old findings one check looks at again
+SWEEP_EVERY = 3600  # seconds
+MOST_LATER_DAYS = 60
+CLOSED_SHOWN = 20
 MAX_INSTRUCTIONS = 4000
 
 # What a watch may use. Claude refuses every other tool (and every other shell command).
@@ -71,8 +85,22 @@ FINDINGS_SCHEMA = {
                     "link": {"type": "string", "description": "URL to the issue, log query or run; empty if none"},
                     "repo": {"type": "string", "description": "GitHub repo it most likely lives in (owner/name), or empty"},
                     "next_step": {"type": "string", "description": "Instructions a coding agent can follow to find the root cause and fix it"},
+                    "worse": {"type": "boolean", "description": "true only for a problem already known that got clearly worse since"},
                 },
                 "required": ["key", "title", "severity", "what", "evidence", "link", "repo", "next_step"],
+            },
+        },
+        "rechecked": {
+            "type": "array",
+            "description": "One entry for each problem you were asked to look at again",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "key": {"type": "string"},
+                    "state": {"type": "string", "enum": ["fixed", "still", "not_seen", "unknown"]},
+                    "proof": {"type": "string", "description": "One sentence: what you looked at and what it showed"},
+                },
+                "required": ["key", "state", "proof"],
             },
         },
     },
@@ -81,38 +109,37 @@ FINDINGS_SCHEMA = {
 
 
 def templates() -> list[dict]:
-    """The built-in watches, read from the environment at call time. Production errors need a GCP project
-    (NEO_GCP_PROD_PROJECT) and stay off without one; CI checks NEO_GITHUB_ORG's repositories, else the ones
+    """The built-in watches, read from the environment at call time. Production reads Sentry, and the error
+    logs too when it knows the GCP project (NEO_GCP_PROD_PROJECT); CI checks NEO_GITHUB_ORG's repositories, else the ones
     under the working directory."""
     project = os.environ.get("NEO_GCP_PROD_PROJECT", "").strip()
     org = os.environ.get("NEO_GITHUB_ORG", "").strip()
     repos = (f"the {org} repositories" if org
              else "the GitHub repositories under the working directory")
+    logs = (
+        "\n\n2. Error logs. Most lines at severity ERROR are really INFO written to "
+        "stderr, and stack traces arrive one line per entry, so count error signatures with this pipeline "
+        "(set --freshness to the window since the last check):\n"
+        "gcloud logging read 'severity>=ERROR AND resource.type=\"k8s_container\" AND NOT "
+        "resource.labels.namespace_name=(\"monitoring\" OR \"kube-system\" OR \"gke-managed-system\" OR \"gmp-system\") "
+        "AND NOT textPayload=~\"^(INFO|DEBUG|WARNING)[: ]\" AND NOT textPayload=~\"^[[:space:]^]\" AND "
+        "(textPayload=~\"(Error|Exception|error|failed|Failed|FATAL|panic)\" OR jsonPayload.message=~\"(Error|Exception|error|failed)\")' "
+        f"--project {project} --freshness=6h --limit 20000 "
+        "--format='value(resource.labels.container_name,textPayload,jsonPayload.message)' "
+        "| sed -E 's/[0-9a-f]{8}-[0-9a-f-]{27,}/<id>/g; s/[0-9]{2,}/N/g' | cut -c1-150 | sort | uniq -c | sort -rn | head -80\n"
+        "Then read a few full entries for the signatures that matter. Skip steady known noise. Include counts, a sample "
+        "message, and a Logs Explorer link.\n\n"
+        "Sentry and the logs often show the same problem: report it once, with both links."
+    ) if project else ""
     return [
         {
-            "id": "sentry", "name": "Sentry", "every": 120, "hours": "work", "enabled": True,
+            "id": "production", "name": "Production", "every": 360, "hours": "work", "enabled": True,
             "instructions": (
-                "New and regressed Sentry issues in production since the last check (use the Sentry connector). "
+                "Problems in production since the last check that are new, spiking, or clearly hurting users.\n\n"
+                f"{'1. ' if project else ''}New and regressed Sentry issues (use the Sentry connector). "
                 "Ignore issues that are resolved, ignored, or only seen once with no users affected. "
-                "For each issue include the Sentry link, event and user counts, first and last seen, the culprit, "
-                "and the top in-app stack frame."
-            ),
-        },
-        {
-            "id": "prod-logs", "name": "Production errors", "every": 120, "hours": "work", "enabled": bool(project),
-            "instructions": (
-                "Error logs in production since the last check. Most lines at severity ERROR are really INFO written to "
-                "stderr, and stack traces arrive one line per entry, so count error signatures with this pipeline "
-                "(set --freshness to the window since the last check):\n"
-                "gcloud logging read 'severity>=ERROR AND resource.type=\"k8s_container\" AND NOT "
-                "resource.labels.namespace_name=(\"monitoring\" OR \"kube-system\" OR \"gke-managed-system\" OR \"gmp-system\") "
-                "AND NOT textPayload=~\"^(INFO|DEBUG|WARNING)[: ]\" AND NOT textPayload=~\"^[[:space:]^]\" AND "
-                "(textPayload=~\"(Error|Exception|error|failed|Failed|FATAL|panic)\" OR jsonPayload.message=~\"(Error|Exception|error|failed)\")' "
-                f"--project {project or '<your-gcp-project>'} --freshness=2h --limit 20000 "
-                "--format='value(resource.labels.container_name,textPayload,jsonPayload.message)' "
-                "| sed -E 's/[0-9a-f]{8}-[0-9a-f-]{27,}/<id>/g; s/[0-9]{2,}/N/g' | cut -c1-150 | sort | uniq -c | sort -rn | head -80\n"
-                "Then read a few full entries for the signatures that matter. Report errors that are new, spiking, or "
-                "clearly hurting users; skip steady known noise. Include counts, a sample message, and a Logs Explorer link."
+                "Include the Sentry link, event and user counts, first and last seen, the culprit, "
+                f"and the top in-app stack frame.{logs}"
             ),
         },
         {
@@ -127,6 +154,31 @@ def templates() -> list[dict]:
 
 
 _lock = threading.RLock()
+_held = 0  # how deep this thread is in _locked(): only the outermost takes the file lock
+
+
+@contextmanager
+def _locked():
+    """One reader-and-writer at a time of watches.json and findings.json, also across processes (the dashboard can be its
+    own: python -m cos serve)."""
+    global _held
+    with _lock:
+        if _held:
+            _held += 1
+            try:
+                yield
+            finally:
+                _held -= 1
+            return
+        with (cos_home() / "watches.lock").open("a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            _held = 1
+            try:
+                yield
+            finally:
+                _held = 0
+
+
 # Called with (watch, run_meta, new_findings) after every check; the Slack bot sets it to post them.
 on_checked: Optional[Callable[[dict, dict, list[dict]], None]] = None
 
@@ -152,8 +204,8 @@ def _write(name: str, data) -> None:
 
 
 def load() -> list[dict]:
-    """Every watch. The first time, the built-in ones (Sentry and production errors on, CI off)."""
-    with _lock:
+    """Every watch. The first time, the built-in ones (Production on, CI off)."""
+    with _locked():
         data = _read("watches.json", None)
         if data is None:
             data = templates()
@@ -166,7 +218,7 @@ def get(watch_id: str) -> Optional[dict]:
 
 
 def _update(watch_id: str, **fields) -> None:
-    with _lock:
+    with _locked():
         rows = load()
         for w in rows:
             if w["id"] == watch_id:
@@ -202,7 +254,7 @@ def save(data: dict) -> dict:
         raise ValueError(f"hours must be one of {HOURS}")
     fields = {"name": name, "instructions": instructions, "every": every, "hours": hours,
               "enabled": bool(data.get("enabled", True))}
-    with _lock:
+    with _locked():
         rows = load()
         watch_id = data.get("id")
         if watch_id:
@@ -231,14 +283,14 @@ def save(data: dict) -> dict:
 
 def restore(watch: dict) -> None:
     """Put a removed watch back exactly as it was, id and owner included (Undo)."""
-    with _lock:
+    with _locked():
         _write("watches.json", [w for w in load() if w["id"] != watch["id"]] + [watch])
 
 
 def delete(watch_id: str) -> None:
     """Its findings go too: a new watch can reuse the id (it comes from the name), and must not inherit
     another person's findings."""
-    with _lock:
+    with _locked():
         _write("watches.json", [w for w in load() if w["id"] != watch_id])
         store = _findings()
         kept = {fid: f for fid, f in store.items() if f.get("watch_id") != watch_id}
@@ -299,11 +351,18 @@ def _since(watch: dict) -> str:
     return f"{last_time.strftime('%Y-%m-%d %H:%M')} local time, about {minutes} minutes ago (use a window of {minutes}m)"
 
 
+def _known(watch_id: str) -> list[dict]:
+    return [f for f in _findings().values() if f["watch_id"] == watch_id]
+
+
 def prompt(watch: dict) -> str:
-    known = [f for f in _findings().values() if f["watch_id"] == watch["id"]]
+    known = _known(watch["id"])
+    again = to_recheck(known)
+    asked = {f["id"] for f in again}
     known.sort(key=lambda f: f["last_seen"], reverse=True)
-    lines = [f"- {f['key']}: {f['title']} ({'dismissed by me' if f['status'] == 'dismissed' else 'already reported'})"
-             for f in known[:40]]
+    known.sort(key=lambda f: f["status"] == "resolved")  # closed ones only if there is room
+    said = {"dismissed": "dismissed by me", "resolved": "closed since"}
+    lines = [f"- {f['key']}: {f['title']} ({said.get(f['status'], 'already reported')})" for f in known if f["id"] not in asked][:60]
     now = datetime.now()
     if watch.get("timezone"):
         try:
@@ -319,8 +378,15 @@ def prompt(watch: dict) -> str:
         f"Now: {now.strftime('%Y-%m-%d %H:%M')} local time. Last check: {_since(watch)}.",
         "",
         "Problems already known (reuse the exact key when you see the same problem again; report a dismissed "
-        "one only if it got clearly worse, and say so):" if lines else "No problems are known yet.",
+        "one only if it got clearly worse, and then set worse to true; report a closed one when it is back):" if lines else "No problems are known yet.",
         *lines,
+        *(["",
+            "Also look at these again. They are open but were not seen lately. Answer for each in \"rechecked\", not in findings:",
+            *(f"- {f['key']}: {f['title']} (last seen {f['last_seen'][:10]}){' ' + f['link'] if f.get('link') else ''}\n  {' '.join((f.get('what') or '').split())[:300]}"
+              for f in again),
+            "fixed: only with proof, such as the fix is live, or the same code ran since without the error. Not seeing it in a "
+            "short window is not proof. still: it happens today. not_seen: you read its source for the last days and it was not "
+            "there, but nothing proves a fix. unknown: you could not read its source, or could not tell."] if again else []),
         "",
         "Rules:",
         "- Read only. Do not change anything anywhere: no resolving, assigning, commenting, deploying or pushing.",
@@ -344,7 +410,7 @@ def cli_args() -> tuple[list[str], list[str]]:
 
 def start(watch_id: str, source: str = "schedule") -> Optional[dict]:
     """Check now in the background (or return the check already running)."""
-    with _lock:
+    with _locked():
         watch = get(watch_id)
         if not watch:
             raise ValueError("no such watch")
@@ -370,8 +436,9 @@ def start(watch_id: str, source: str = "schedule") -> Optional[dict]:
                 # Someone else's watch: without the owner's settings, whose allow list would let a
                 # "readonly" run edit, push and merge, only the read-only tools above can run.
                 every_turn = ["--setting-sources", "", *every_turn]
+        asked = [f["id"] for f in to_recheck(_known(watch_id))]
         run = Run.create("claude", prompt(watch), cwd, "readonly", source=source,
-                         extra={"kind": "watch", "watch_id": watch_id, "title": f"Watch: {watch['name']}",
+                         extra={"kind": "watch", "watch_id": watch_id, "watch_asked": asked, "title": f"Watch: {watch['name']}",
                                 "cli_args": every_turn, "first_turn_args": first_turn, **extra})
         _update(watch_id, last_started_at=datetime.now().isoformat(timespec="seconds"), last_run_id=run.id)
 
@@ -440,37 +507,159 @@ def checked(run: Run) -> list[dict]:
 
 
 def finish(watch: dict, run: Run, started: str) -> list[dict]:
-    """Record a finished check: merge its findings into what we know. Returns the new ones."""
+    """Record a finished check: merge its findings into what we know. Returns what is news: new problems, closed ones
+    that are back, and known or ignored ones that got worse."""
     answer = parse_result(run)
     if answer is None:
         run.update_meta(watch_summary="The watch did not return findings in the expected shape; open the run to see why.")
         return []
-    new = []
-    with _lock:
+    new, closed, seen = [], [], set()
+    with _locked():
         store = _findings()
         now = now_iso()
+        ids = {str(f.get("key", "")).strip().lower(): fid for fid, f in store.items() if f.get("watch_id") == watch["id"]}
         for item in answer["findings"]:
             if not isinstance(item, dict) or not str(item.get("key", "")).strip():
                 continue
-            fid = finding_id(watch["id"], str(item["key"]))
+            key = str(item["key"])[:200]
+            fid = ids.get(key.strip().lower()) or finding_id(watch["id"], str(item["key"]))
             fields = {k: str(item.get(k) or "")[:4000] for k in ("title", "what", "evidence", "link", "repo", "next_step")}
             fields["severity"] = item.get("severity") if item.get("severity") in SEVERITIES else "medium"
-            if fid in store:
-                store[fid].update(fields, last_seen=now, run_id=run.id, times_seen=store[fid].get("times_seen", 1) + 1)
-            else:
-                store[fid] = {"id": fid, "watch_id": watch["id"], "watch": watch["name"], "key": str(item["key"])[:200],
+            seen.add(fid)
+            f = store.get(fid)
+            if f is None:
+                store[fid] = {"id": fid, "watch_id": watch["id"], "watch": watch["name"], "key": key,
                               **fields, "status": "new", "first_seen": now, "last_seen": now, "times_seen": 1,
                               "run_id": run.id, "work": None}
                 new.append(store[fid])
+                continue
+            worse = item.get("worse") is True or (fields["severity"] == "high" and f.get("severity") != "high")
+            f.update(fields, last_seen=now, run_id=run.id, times_seen=f.get("times_seen", 1) + 1)
+            if worse:
+                f.pop("later", None)
+            if f["status"] == "resolved" or (f["status"] == "dismissed" and worse):
+                _reopen(f, now)
+                new.append(f)
+            elif worse and f["status"] in OPEN:  # also while an agent is on it
+                new.append(f)
+        again = {str(i.get("key", ""))[:200].strip().lower(): i for i in answer.get("rechecked") or [] if isinstance(i, dict)}
+        for fid in run.meta().get("watch_asked") or []:  # only what it was asked about
+            f = store.get(fid)
+            if not f or fid in seen or f["status"] not in OPEN:
+                continue
+            f["rechecked_at"] = now  # also without an answer: the others get their turn
+            item = again.get(f["key"].strip().lower()) or {}
+            proof = str(item.get("proof") or "").strip()[:500]
+            if not proof:
+                continue
+            f["recheck"] = proof
+            if item.get("state") in ("fixed", "still", "not_seen"):
+                f["looked_at"] = now  # its source was read; rechecked_at alone only says it had its turn
+            if item.get("state") == "still":
+                f["last_seen"] = now
+            elif item.get("state") == "fixed":
+                closed.append(_close(f, f"Checked again: {proof}", now))
         _write("findings.json", store)
+    _drop_loops(closed)
     run.update_meta(watch_summary=str(answer.get("summary") or "")[:2000], watch_found=len(answer["findings"]),
-                    watch_new=len(new))
+                    watch_new=len(new), watch_closed=len(closed))
     try:  # when this check started, in local time (the next check looks from there)
         started = datetime.fromisoformat(started).astimezone().replace(tzinfo=None).isoformat(timespec="seconds")
     except ValueError:
         started = datetime.now().isoformat(timespec="seconds")
     _update(watch["id"], last_ok_at=started)
     return new
+
+
+def _age_days(f: dict, *fields: str) -> float:
+    """Days since the latest of these times of a finding."""
+    times = [float(f[n]) for n in fields if isinstance(f.get(n), (int, float))]
+    for name in fields:
+        try:
+            at = datetime.fromisoformat(str(f.get(name) or "").replace("Z", "+00:00"))
+            times.append(at.timestamp())
+        except ValueError:
+            continue
+    return (time.time() - max(times)) / 86400 if times else 0.0
+
+
+def to_recheck(found: list[dict]) -> list[dict]:
+    """The open findings a watch should look at again in its next check: not seen for a while, worst and oldest first."""
+    old = [f for f in found if f["status"] in OPEN and _age_days(f, "last_seen", "rechecked_at", "status_at", "later") >= RECHECK_DAYS]
+    old.sort(key=lambda f: (SEVERITIES.index(f["severity"]) if f.get("severity") in SEVERITIES else 1, f["last_seen"]))
+    return old[:RECHECK_MOST]
+
+
+def _close(f: dict, why: str, now: str) -> str:
+    f.update(status="resolved", status_at=now, closed_why=why)
+    f.pop("later", None)
+    return f["id"]
+
+
+def _reopen(f: dict, now: str) -> None:
+    f.update(status="new", status_at=now)
+    for k in ("closed_why", "later", "recheck", "rechecked_at", "looked_at"):
+        f.pop(k, None)
+
+
+def _drop_loops(fids: list[str]) -> None:
+    """A closed or ignored finding needs no follow-up (one that already has a fix under way keeps its own)."""
+    from . import loops
+
+    for fid in fids:
+        try:
+            loops.close_untouched(loops._id(f"finding:{fid}"), "the finding was closed", "")
+        except Exception:  # noqa: BLE001 - the finding itself is closed either way
+            logging.getLogger("neo").exception("could not close the follow-up of finding %s", fid)
+
+
+_swept_at = 0.0
+
+
+def _looked_again(f: dict) -> bool:
+    """Whether its watch looked for it since it was last seen, and did not find it. A system watch closes its own
+    findings (sync_system); one whose job is gone from this machine has nobody left to look."""
+    wid = str(f.get("watch_id", ""))
+    if wid.startswith(SYSTEM):
+        return not (system_watches.neo_dir() / wid[len(SYSTEM):]).is_dir()
+    return bool(f.get("looked_at")) and f["looked_at"] > f["last_seen"]
+
+
+def sweep(force: bool = False, unchecked: bool = False) -> int:
+    """Close low and medium findings not seen for CLOSE_DAYS although their watch looked again; at most once an hour.
+    High ones close only with proof. unchecked: also those nobody looked for (a one-time cleanup the person asked for)."""
+    global _swept_at
+    if not force and time.monotonic() - _swept_at < SWEEP_EVERY and _swept_at:
+        return 0
+    _swept_at = time.monotonic()
+    closed = []
+    with _locked():
+        store, now = _findings(), now_iso()
+        for f in store.values():
+            if (f.get("status") in OPEN and f.get("severity") != "high"
+                    and _age_days(f, "last_seen", "status_at", "later") >= CLOSE_DAYS and (_looked_again(f) or (unchecked and not str(f.get("watch_id", "")).startswith(SYSTEM)))):
+                closed.append(_close(f, f"Not seen for {CLOSE_DAYS} days", now))
+        if closed:
+            _write("findings.json", store)
+    _drop_loops(closed)
+    return len(closed)
+
+
+def set_later(fid: str, until: Optional[float]) -> dict:
+    """Keep a finding off the list until then (epoch seconds; None takes it back). It is back sooner if it gets worse."""
+    if until is not None and (isinstance(until, bool) or not isinstance(until, (int, float))
+                              or not time.time() < until <= time.time() + MOST_LATER_DAYS * 86400):
+        raise ValueError(f"until must be a time in the next {MOST_LATER_DAYS} days")
+    with _locked():
+        store = _findings()
+        if fid not in store or store[fid]["status"] not in OPEN:
+            raise ValueError("no such open finding")
+        if until is None:
+            store[fid].pop("later", None)
+        else:
+            store[fid]["later"] = float(until)
+        _write("findings.json", store)
+        return store[fid]
 
 
 SYSTEM = "system:"  # watch_id prefix of findings from neo's launchd watches (cos/system_watches.py)
@@ -480,7 +669,7 @@ def sync_system(rows: list[dict]) -> None:
     """Mirror the system watches' open breaches into findings: a new breach becomes a "new" card, a
     breach that cleared is marked "resolved" (unless an agent is working on it). A dismissed card stays
     dismissed while its breach is open (neowatch then stops posting it) and comes back if it recurs."""
-    with _lock:
+    with _locked():
         store = _findings()
         now = now_iso()
         changed = False
@@ -537,10 +726,20 @@ def open_findings(viewer: Optional[str] = "*") -> list[dict]:
 
     system_watches.listing()  # cached; brings system watch breaches into the store
     rank = {s: i for i, s in enumerate(SEVERITIES)}
-    rows = [f for f in _findings().values() if f["status"] in OPEN and owns(viewer, finding_owner(f))]
+    now = time.time()
+    rows = [f for f in _findings().values() if f["status"] in OPEN and (f.get("later") or 0) <= now and owns(viewer, finding_owner(f))]
     rows.sort(key=lambda f: f["last_seen"], reverse=True)
     rows.sort(key=lambda f: (f["status"] != "new", rank.get(f["severity"], 1)))
     return [view(f) for f in rows]
+
+
+def closed_findings(viewer: Optional[str] = "*") -> list[dict]:
+    """What closed lately, newest first, by itself or ignored: so a wrong one can be reopened."""
+    from .fleet import owns
+
+    rows = [f for f in _findings().values() if f["status"] in ("resolved", "dismissed") and _age_days(f, "status_at") <= CLOSE_DAYS
+            and f.get("status_at") and owns(viewer, finding_owner(f))]
+    return sorted(rows, key=lambda f: f["status_at"], reverse=True)
 
 
 def view(f: dict) -> dict:
@@ -556,16 +755,20 @@ def get_finding(fid: str) -> Optional[dict]:
 def set_status(fid: str, status: str, work: Optional[dict] = None) -> dict:
     if status not in ("new", "working", "dismissed"):
         raise ValueError("status must be new, working or dismissed")
-    with _lock:
+    with _locked():
         store = _findings()
         if fid not in store:
             raise ValueError("no such finding")
-        store[fid]["status"] = status
+        if status == "new":
+            _reopen(store[fid], now_iso())
+        store[fid].update(status=status, status_at=now_iso())
         if work is not None:
             store[fid]["work"] = work
-        store[fid]["status_at"] = now_iso()
         _write("findings.json", store)
-        return store[fid]
+        found = store[fid]
+    if status == "dismissed":
+        _drop_loops([fid])
+    return found
 
 
 def finding_cwd(f: dict) -> str:
@@ -608,5 +811,9 @@ def listing(viewer: Optional[str] = "*") -> dict:
             "last_run": {k: last.get(k) for k in ("id", "status", "created_at", "watch_summary", "watch_found", "watch_new", "cost_usd")} if last else None,
         })
     machine = viewer == "*" or is_owner(viewer)
+    closed = closed_findings(viewer)
     return {"watches": rows, "findings": open_findings(viewer), "templates": templates(),
+            "closed": closed[:CLOSED_SHOWN], "closed_total": len(closed),
+            "later": sorted((f for f in store.values() if f["status"] in OPEN and (f.get("later") or 0) > time.time()
+                             and owns(viewer, finding_owner(f))), key=lambda f: f["later"]),
             "system": system_watches.listing() if machine else []}

@@ -19,5 +19,5 @@ about what you read or did.
 with a link (meeting, thread, PR, Sentry issue).
 **Meetings** - today's schedule, one line each.
 **Waiting on you** - replies owed and reviews requested, grouped, with links.
-**Production** - notable Sentry issues, or "Quiet" if nothing new.
+**Production** - three lines at most: what my watches found (listed below), worst first. "Quiet" if they found nothing.
 **Agents** - what finished overnight, what is stuck or waiting.

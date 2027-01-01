@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { resetApiCache } from "../api/client";
 import { OPEN_NEW_TASK } from "../task/NewTask";
+import { UndoProvider } from "../app/Undo";
 import { Watches } from "./Watches";
 
 const finding = (id: string, severity: string, over = {}) => ({
@@ -8,8 +9,12 @@ const finding = (id: string, severity: string, over = {}) => ({
   link: "https://sentry.io/x", repo: "acme/shop-api", severity, status: "new", first_seen: "2026-12-16T18:05:03Z", last_seen: "2026-12-18T18:05:03Z",
   times_seen: 3, run_id: "r-w1", task: "Fix the handler", cwd: "/home/neo-anil/code/shop-api", in_repo: true, work: null, ...over,
 });
+// As the server sends them: the list has neither the evidence nor the task, one finding has everything.
+const short = ({ evidence: _e, next_step: _n, task: _t, cwd: _c, in_repo: _i, ...f }: ReturnType<typeof finding>) => f;
+const shut = finding("f9", "medium", { status: "resolved", closed_why: "Not seen for 14 days", status_at: "2026-12-18T18:05:03Z" });
 const data = {
-  findings: [finding("f1", "high"), finding("f2", "low"), finding("f3", "medium", { status: "working", work: { session: "neo", pane_id: "w2:p1" } })],
+  closed: [short(shut)], closed_total: 1, later: [short(finding("f8", "medium", { later: 4102444800 }))],
+  findings: [finding("f1", "high"), finding("f2", "low"), finding("f3", "medium", { status: "working", work: { session: "neo", pane_id: "w2:p1" } })].map(short),
   watches: [{ id: "sentry", name: "Sentry", every: 120, hours: "work", enabled: true, instructions: "New Sentry issues", running: false, open: 2,
     last_run: { id: "r-w1", status: "done", created_at: "2026-12-18T18:01:55Z", watch_summary: "2 new issues" } }],
   templates: [{ name: "CI on main", instructions: "Watch CI on main" }],
@@ -25,42 +30,87 @@ beforeEach(() => {
       posts.push([url, JSON.parse(String(init.body || "{}"))]);
       return reply(url === "/api/watches" ? { id: "ci-main" } : { ok: true });
     }
+    const one = /\/api\/findings\/(\w+)$/.exec(url)?.[1];
+    if (one) return reply(one === "f9" ? shut : finding(one, "high"));
     return reply(data);
   });
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); resetApiCache(); });
 
-it("lists new findings with severity counts, and the ones being fixed", async () => {
+const shownIn = (name: string) => within(screen.getByRole("list", { name })).getAllByRole("link").map((a) => a.textContent);
+
+it("opens with what matters; low ones are in the full list", async () => {
   render(<Watches />);
-  expect(await screen.findByRole("button", { name: /High 1/ })).toBeInTheDocument();
-  const found = screen.getByRole("list", { name: "Found by your watches" });
-  expect(within(found).getAllByRole("link").map((a) => a.textContent)).toEqual([expect.stringContaining("Finding f1"), expect.stringContaining("Finding f2")]);
-  const fixing = screen.getByRole("list", { name: "Being fixed" });
-  expect(within(fixing).getByRole("link")).toHaveAttribute("href", "#/agent/neo/w2%3Ap1");
+  expect(await screen.findByRole("heading", { name: "1 worth a look" })).toBeInTheDocument();
+  expect(shownIn("Worth a look")).toEqual([expect.stringContaining("Finding f1")]);
+  expect(screen.queryByRole("list", { name: "All open" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Show all 2" }));
+  expect(shownIn("All open")).toEqual([expect.stringContaining("Finding f1"), expect.stringContaining("Finding f2")]);
+  expect(screen.getByRole("button", { name: /High 1/ })).toBeInTheDocument();
+  expect(within(screen.getByRole("list", { name: "Being fixed" })).getByRole("link")).toHaveAttribute("href", "#/agent/neo/w2%3Ap1");
+});
+
+it("Fix on a row hands over the whole task, not just the title", async () => {
+  const seen: unknown[] = [];
+  const on = (e: Event) => seen.push((e as CustomEvent).detail);
+  window.addEventListener(OPEN_NEW_TASK, on);
+  render(<Watches />);
+  fireEvent.click(await screen.findByRole("button", { name: "Fix: Finding f1" }));
+  await waitFor(() => expect(seen).toEqual([{ prompt: "Fix the handler", cwd: "/home/neo-anil/code/shop-api", where: "branch", finding: "f1" }]));
+  window.removeEventListener(OPEN_NEW_TASK, on);
+});
+
+it("Ignore and Later take the row off at once, with the time to undo", async () => {
+  render(<UndoProvider delayMs={40}><Watches /></UndoProvider>);
+  fireEvent.click(await screen.findByRole("button", { name: "Ignore: Finding f1" }));
+  expect(screen.getByRole("heading", { name: "Nothing needs you" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(screen.getByRole("heading", { name: "1 worth a look" })).toBeInTheDocument();
+  expect(posts).toEqual([]);
+  fireEvent.click(screen.getByRole("button", { name: "Remind me later: Finding f1" }));
+  fireEvent.click(screen.getByRole("menuitem", { name: /Tomorrow morning/ }));
+  await waitFor(() => expect(posts.map((p) => p[0])).toEqual(["/api/findings/f1/later"]));
+  expect((posts[0][1] as { until: number }).until).toBeGreaterThan(Date.now() / 1000);
+});
+
+it("one put off can be brought back", async () => {
+  render(<Watches />);
+  fireEvent.click(await screen.findByRole("button", { name: "Bring back: Finding f8", hidden: true }));
+  await waitFor(() => expect(posts).toContainEqual(["/api/findings/f8/later", { until: null }]));
+});
+
+it("a closed one says why, and can be reopened", async () => {
+  render(<Watches findingId="f9" />);
+  const pane = await screen.findByRole("region", { name: "Finding f9" });
+  expect(pane).toHaveTextContent("Not seen for 14 days");
+  fireEvent.click(within(pane).getByRole("button", { name: "Reopen" }));
+  await waitFor(() => expect(posts).toContainEqual(["/api/findings/f9/reopen", {}]));
 });
 
 it("opens a finding with what, evidence and next step", async () => {
   render(<Watches findingId="f1" />);
   const pane = await screen.findByRole("region", { name: "Finding f1" });
-  expect(within(pane).getByText("500 events")).toBeInTheDocument();
+  expect(await within(pane).findByText("500 events")).toBeInTheDocument();
   expect(within(pane).getByText("Check the handler")).toBeInTheDocument();
   expect(within(pane).getByRole("link", { name: "Open in Sentry" })).toHaveAttribute("href", "https://sentry.io/x");
   expect(within(pane).getByRole("link", { name: "How the watch found it" })).toHaveAttribute("href", "#/run/r-w1");
 });
 
-it("Start working on it opens New task filled in from the finding", async () => {
+it("Fix in the open finding opens New task filled in from the finding", async () => {
   const seen: unknown[] = [];
   const on = (e: Event) => seen.push((e as CustomEvent).detail);
   window.addEventListener(OPEN_NEW_TASK, on);
   render(<Watches findingId="f1" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Start working on it" }));
+  const start = await screen.findByRole("button", { name: "Fix" });
+  await waitFor(() => expect(start).toBeEnabled()); // once the whole finding is here
+  fireEvent.click(start);
   window.removeEventListener(OPEN_NEW_TASK, on);
   expect(seen).toEqual([{ prompt: "Fix the handler", cwd: "/home/neo-anil/code/shop-api", where: "branch", finding: "f1" }]);
 });
 
-it("dismisses a finding", async () => {
+it("ignores a finding", async () => {
   render(<Watches findingId="f1" />);
-  fireEvent.click(await screen.findByRole("button", { name: "Dismiss" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Ignore" }));
   await waitFor(() => expect(posts).toContainEqual(["/api/findings/f1/dismiss", {}]));
 });
 

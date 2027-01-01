@@ -1,15 +1,19 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { Finding, SystemWatch, Watch, WatchData } from "../api/types";
 import { usePoll } from "../api/usePoll";
+import { useUndo } from "../app/Undo";
+import { Later } from "../home/Later";
+import { whenText, type When } from "../home/times";
+import { hide, show, useLeaving } from "../sessions/closing";
 import { toEpoch } from "../sessions/list";
 import { openNewTask } from "../task/NewTask";
-import { countBySeverity, findingWork, pickFindings, SEVERITIES, type FindingFilter } from "./findings";
+import { countBySeverity, findingWork, pickFindings, SEVERITIES, topFindings, type FindingFilter } from "./findings";
 import { WatchEditor } from "./WatchEditor";
 import "./watches.css";
 
 const SEV: Record<string, string> = { high: "High", medium: "Medium", low: "Low" };
-const EVERY: Record<number, string> = { 30: "Every 30 minutes", 60: "Every hour", 120: "Every 2 hours", 240: "Every 4 hours", 1440: "Once a day" };
+const EVERY: Record<number, string> = { 30: "Every 30 minutes", 60: "Every hour", 120: "Every 2 hours", 240: "Every 4 hours", 360: "Every 6 hours", 1440: "Once a day" };
 const PAGE = 100;
 const enc = encodeURIComponent;
 function ago(t?: string | null) {
@@ -18,6 +22,31 @@ function ago(t?: string | null) {
   return s < 3600 ? `${Math.max(1, Math.round(s / 60))}m` : s < 86400 ? `${Math.round(s / 3600)}h` : `${Math.round(s / 86400)}d`;
 }
 const where = (f: Finding) => [f.watch, f.repo?.split("/").pop(), (f.times_seen || 0) > 1 ? `seen ${f.times_seen} times` : null].filter(Boolean).join(" · ");
+
+const rowKey = (f: Finding) => `finding:${f.id}`;
+const fix = (f: Finding) => openNewTask({ prompt: f.task || f.title, cwd: f.cwd, where: f.in_repo ? "branch" : "folder", finding: f.id });
+const full = (id: string) => api<Finding>(`/api/findings/${enc(id)}`); // the list has only a few words of each
+
+// One that matters now, with everything you can do about it.
+function TopRow({ f, current, act, onError }: { f: Finding; current: boolean; act: (f: Finding, what: "dismiss" | When) => void; onError: (e: string) => void }) {
+  const [menu, setMenu] = useState(false);
+  const start = () => full(f.id).then(fix, (e) => onError(e instanceof Error ? e.message : String(e)));
+  return (
+    <li className="top">
+      <a href={`#/watches/${enc(f.id)}`} aria-current={current ? "true" : undefined}>
+        <span className={`sev sev-${f.severity}`} aria-label={SEV[f.severity]} />
+        <span className="t">{f.title}</span>
+        <span className="when m">{ago(f.last_seen)}</span>
+        <span className="s">{f.what}</span>
+      </a>
+      <span className="row-acts">
+        <button type="button" className="btn pri" aria-label={`Fix: ${f.title}`} onClick={() => void start()}>Fix</button>
+        <Later title={f.title} open={menu} setOpen={setMenu} onPick={(w) => act(f, w)} />
+        <button type="button" className="btn" aria-label={`Ignore: ${f.title}`} title="You see it again only if it gets worse" onClick={() => act(f, "dismiss")}>Ignore</button>
+      </span>
+    </li>
+  );
+}
 
 function FindingPane({ f, refresh }: { f: Finding; refresh: () => Promise<void> }) {
   const [error, setError] = useState<string>();
@@ -35,22 +64,23 @@ function FindingPane({ f, refresh }: { f: Finding; refresh: () => Promise<void> 
       <div className="path m">{SEV[f.severity] || f.severity} · {where(f)}</div>
       <h1>{f.title}</h1>
       <p className="meta">First seen {ago(f.first_seen)} ago, last {ago(f.last_seen)} ago.</p>
+      {f.closed_why ? <p className="meta">Closed {ago(f.status_at)} ago. {f.closed_why}.</p> : f.recheck && <p className="meta">Checked again: {f.recheck}</p>}
       {f.what && <div className="txt">{f.what}</div>}
       {f.evidence && <><h3>Evidence</h3><div className="txt">{f.evidence}</div></>}
       {f.next_step && <><h3>Suggested next step</h3><div className="txt">{f.next_step}</div></>}
       <div className="acts">
         {f.status === "new" && (
           <button type="button" className="btn pri"
-            onClick={() => openNewTask({ prompt: f.task || f.title, cwd: f.cwd, where: f.in_repo ? "branch" : "folder", finding: f.id })}>
-            Start working on it
+            disabled={!f.task} onClick={() => fix(f)}>
+            Fix
           </button>
         )}
         {f.status === "working" && work && <a className="btn pri" href={work}>Open the agent working on it</a>}
         {/^https?:\/\//.test(f.link || "") && <a className="btn" href={f.link} target="_blank" rel="noreferrer">{/sentry/.test(f.link || "") ? "Open in Sentry" : "Open the source"}</a>}
         {f.run_id && <a className="btn" href={`#/run/${enc(f.run_id)}`}>How the watch found it</a>}
-        {f.status === "dismissed"
+        {f.status === "dismissed" || f.status === "resolved"
           ? <button type="button" className="btn" onClick={() => void set("reopen")}>Reopen</button>
-          : <button type="button" className="btn" onClick={() => void set("dismiss")}>{f.status === "working" ? "Mark as handled" : "Dismiss"}</button>}
+          : <button type="button" className="btn" onClick={() => void set("dismiss")}>{f.status === "working" ? "Mark as handled" : "Ignore"}</button>}
       </div>
       {error && <p className="nt-error" role="alert">{error}</p>}
     </article>
@@ -81,19 +111,38 @@ export function Watches({ findingId }: { findingId?: string }) {
   const [filter, setFilter] = useState<FindingFilter>({});
   const [shown, setShown] = useState(PAGE);
   const [editing, setEditing] = useState<Watch | null | undefined>(undefined); // null: a new one
-  const [extra, setExtra] = useState<Finding>(); // a finding not in the list (dismissed, or an old link)
+  const [extra, setExtra] = useState<Finding>(); // the open finding in full
+  const [all, setAll] = useState(false);
+  const [error, setError] = useState<string>();
+  const { schedule } = useUndo();
+  const leaving = useLeaving();
+  const refresh = poll.refresh;
+  const act = useCallback((f: Finding, what: "dismiss" | When) => {
+    const key = rowKey(f);
+    hide([key]);
+    schedule(what === "dismiss" ? `Ignore: ${f.title}` : `Back ${whenText(what.at, Date.now() / 1000)}: ${f.title}`, async () => {
+      try {
+        await api(`/api/findings/${enc(f.id)}/${what === "dismiss" ? "dismiss" : "later"}`, { method: "POST", json: what === "dismiss" ? {} : { until: what.at } });
+        await refresh();
+      } finally { show([key]); }
+    }, () => show([key]));
+  }, [schedule, refresh]);
   const d = poll.data;
   const listed = d?.findings.find((f) => f.id === findingId);
   useEffect(() => {
-    setExtra(undefined);
-    if (!d || !findingId || listed) return;
-    api<Finding>(`/api/findings/${enc(findingId)}`).then(setExtra, () => {});
-  }, [d, findingId, listed]);
+    if (!findingId) return setExtra(undefined);
+    let on = true;
+    full(findingId).then((f) => { if (on) setExtra(f); }, () => {});
+    return () => { on = false; };
+  }, [findingId, listed?.last_seen, listed?.status]);
   if (!d) return <p className="loading">Loading your watches…</p>;
-  const found = pickFindings(d.findings, filter);
+  const mine = d.findings.filter((f) => !leaving.has(rowKey(f)));
+  const top = topFindings(mine);
+  const more = mine.filter((f) => f.status === "new").length - top.length;
+  const found = pickFindings(mine, filter);
   const fixing = pickFindings(d.findings, { status: "working" });
-  const n = countBySeverity(d.findings);
-  const current = listed || extra;
+  const n = countBySeverity(mine);
+  const current = extra?.id === findingId ? extra : listed;
   const toggle = (k: keyof FindingFilter, v?: string) => { setShown(PAGE); setFilter((f) => ({ ...f, [k]: f[k] === v ? undefined : v })); };
   return (
     <div className={`watches${current ? " has-pane" : ""}`}>
@@ -101,7 +150,18 @@ export function Watches({ findingId }: { findingId?: string }) {
         <h1>Watches</h1>
         <section>
           <div className="head">
-            <h2>Found by your watches</h2>
+            <h2>{top.length ? `${top.length} worth a look` : "Nothing needs you"}</h2>
+          </div>
+          {!top.length && <p className="empty">Your watches found nothing serious that is still open.</p>}
+          <ul className="flist" aria-label="Worth a look">
+            {top.map((f) => <TopRow key={f.id} f={f} current={f.id === findingId} act={act} onError={setError} />)}
+          </ul>
+          {error && <p className="nt-error" role="alert">{error}</p>}
+          {(more > 0 || all) && <button type="button" className="btn more" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Hide the full list" : `Show all ${more + top.length}`}</button>}
+        </section>
+        {all && <section>
+          <div className="head">
+            <h2>All open</h2>
             <div className="filters">
               {SEVERITIES.map((s) => (
                 <button key={s} type="button" className={`chip sev-${s}${filter.severity === s ? " on" : ""}`} aria-pressed={filter.severity === s} onClick={() => toggle("severity", s)}>
@@ -117,7 +177,7 @@ export function Watches({ findingId }: { findingId?: string }) {
             </div>
           </div>
           {!found.length && <p className="empty">{d.findings.some((f) => f.status === "new") ? "Nothing matches." : "Nothing new."}</p>}
-          <ul className="flist" aria-label="Found by your watches">
+          <ul className="flist" aria-label="All open">
             {found.slice(0, shown).map((f) => (
               <li key={f.id}>
                 <a href={`#/watches/${enc(f.id)}`} aria-current={f.id === findingId ? "true" : undefined}>
@@ -130,7 +190,7 @@ export function Watches({ findingId }: { findingId?: string }) {
             ))}
           </ul>
           {found.length > shown && <button type="button" className="btn more" onClick={() => setShown((s) => s + PAGE)}>Show {Math.min(PAGE, found.length - shown)} more of {found.length - shown}</button>}
-        </section>
+        </section>}
         {fixing.length > 0 && (
           <section>
             <div className="head"><h2>Being fixed</h2><span className="count">{fixing.length}</span></div>
@@ -147,6 +207,43 @@ export function Watches({ findingId }: { findingId?: string }) {
               ))}
             </ul>
           </section>
+        )}
+        {!!d.later?.length && (
+          <details className="closed">
+            <summary>For later <span className="count">{d.later.length}</span></summary>
+            <ul className="flist" aria-label="For later">
+              {d.later.map((f) => (
+                <li key={f.id} className="top">
+                  <a href={`#/watches/${enc(f.id)}`} aria-current={f.id === findingId ? "true" : undefined}>
+                    <span className={`sev sev-${f.severity}`} aria-label={SEV[f.severity]} />
+                    <span className="t">{f.title}</span>
+                    <span className="s">Back {whenText(f.later || 0, Date.now() / 1000)}</span>
+                  </a>
+                  <span className="row-acts">
+                    <button type="button" className="btn" aria-label={`Bring back: ${f.title}`}
+                      onClick={() => void api(`/api/findings/${enc(f.id)}/later`, { method: "POST", json: { until: null } }).then(refresh, (e) => setError(e instanceof Error ? e.message : String(e)))}>Bring back</button>
+                  </span>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+        {!!d.closed?.length && (
+          <details className="closed">
+            <summary>Closed lately <span className="count">{d.closed_total ?? d.closed.length}</span></summary>
+            <ul className="flist" aria-label="Closed lately">
+              {d.closed.map((f) => (
+                <li key={f.id}>
+                  <a href={`#/watches/${enc(f.id)}`} aria-current={f.id === findingId ? "true" : undefined}>
+                    <span className={`sev sev-${f.severity}`} aria-label={SEV[f.severity]} />
+                    <span className="t">{f.title}</span>
+                    <span className="when m">{ago(f.status_at)}</span>
+                    <span className="s">{f.status === "dismissed" ? "You ignored it" : f.closed_why || "It stopped"}</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </details>
         )}
         <section>
           <div className="head">

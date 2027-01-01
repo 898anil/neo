@@ -65,49 +65,50 @@ class WatchesTest(WatchTestCase):
     def test_scheduled_watch_skips_run_creation_while_claude_is_rate_limited(self):
         with patch.object(self.watches, "claude_available", return_value=(False, 2_000), create=True), \
              patch.object(self.watches.Run, "create", side_effect=AssertionError("run should be skipped")):
-            self.assertIsNone(self.watches.start("sentry", "schedule"))
+            self.assertIsNone(self.watches.start("production", "schedule"))
 
     def test_built_in_watches_are_created_once(self):
         rows = self.watches.load()
-        self.assertEqual([w["id"] for w in rows], ["sentry", "prod-logs", "ci-main"])
-        self.assertFalse(rows[2]["enabled"])
+        self.assertEqual([w["id"] for w in rows], ["production", "ci-main"])
+        self.assertFalse(rows[1]["enabled"])
         self.watches.delete("ci-main")
-        self.assertEqual(len(self.watches.load()), 2)
+        self.assertEqual(len(self.watches.load()), 1)
 
     def test_save_validates_and_makes_unique_ids(self):
         with self.assertRaises(ValueError):
             self.watches.save({"name": "x", "instructions": "y", "every": 7})
         with self.assertRaises(ValueError):
             self.watches.save({"name": "", "instructions": "y"})
-        a = self.watches.save({"name": "Sentry", "instructions": "stage too", "every": 60, "hours": "always"})
-        self.assertEqual(a["id"], "sentry-2")
+        a = self.watches.save({"name": "Production", "instructions": "stage too", "every": 60, "hours": "always"})
+        self.assertEqual(a["id"], "production-2")
         b = self.watches.save({"id": a["id"], "name": "Stage Sentry", "instructions": "stage", "every": 30, "hours": "work", "enabled": False})
-        self.assertEqual((b["id"], b["every"], b["enabled"]), ("sentry-2", 30, False))
+        self.assertEqual((b["id"], b["every"], b["enabled"]), ("production-2", 30, False))
 
     def test_builtin_watches_use_the_configured_project_and_org(self):
         rows = {w["id"]: w for w in self.watches.load()}
-        self.assertTrue(rows["prod-logs"]["enabled"])
-        self.assertIn("--project acme-prod ", rows["prod-logs"]["instructions"])
+        self.assertTrue(rows["production"]["enabled"])
+        self.assertIn("--project acme-prod ", rows["production"]["instructions"])
         self.assertIn("the acme repositories", rows["ci-main"]["instructions"])
 
     def test_builtin_watches_without_infrastructure_config_are_generic(self):
         with patch.dict(os.environ, {"NEO_GCP_PROD_PROJECT": "", "NEO_GITHUB_ORG": ""}):
             rows = {w["id"]: w for w in self.watches.templates()}
-        self.assertTrue(rows["sentry"]["enabled"])
-        self.assertFalse(rows["prod-logs"]["enabled"], "no project: production logs stay off")
-        self.assertIn("--project <your-gcp-project> ", rows["prod-logs"]["instructions"])
+        self.assertTrue(rows["production"]["enabled"])
+        self.assertNotIn("gcloud", rows["production"]["instructions"], "no project: only Sentry")
         self.assertFalse(rows["ci-main"]["enabled"])
         self.assertIn("repositories under the working directory", rows["ci-main"]["instructions"])
 
     def test_due_respects_hours_interval_and_enabled(self):
         monday_10 = datetime(2026, 9, 28, 10, 0)
         saturday_10 = datetime(2026, 10, 3, 10, 0)
-        self.assertEqual({w["id"] for w in self.watches.due(monday_10)}, {"sentry", "prod-logs"})
+        self.assertEqual({w["id"] for w in self.watches.due(monday_10)}, {"production"})
         self.assertEqual(self.watches.due(saturday_10), [])
         self.assertEqual(self.watches.due(datetime(2026, 9, 28, 21, 0)), [])
-        self.watches._update("sentry", last_started_at="2026-09-28T09:00:00")
-        self.assertEqual([w["id"] for w in self.watches.due(monday_10)], ["prod-logs"])
-        self.assertEqual({w["id"] for w in self.watches.due(datetime(2026, 9, 28, 11, 1))}, {"sentry", "prod-logs"})
+        self.watches._update("production", last_started_at="2026-09-28T08:00:20")
+        self.assertEqual(self.watches.due(monday_10), [])
+        self.assertEqual(len(self.watches.due(datetime(2026, 9, 28, 14, 1))), 1)  # twice a day: 08:00 and 14:00
+        self.watches._update("production", last_started_at="2026-09-28T14:01:00")
+        self.assertEqual(self.watches.due(datetime(2026, 9, 28, 19, 59)), [])
 
     def test_watch_work_hours_respect_the_watch_timezone(self):
         from datetime import timezone
@@ -118,12 +119,12 @@ class WatchesTest(WatchTestCase):
     def test_check_records_findings_once_and_tells_the_bot(self):
         told = []
         self.watches.on_checked = lambda watch, meta, new: told.append((watch["id"], meta["status"], [f["key"] for f in new]))
-        self.watches.start("sentry", "dashboard")
-        meta = self.wait_for_check("sentry")
+        self.watches.start("production", "dashboard")
+        meta = self.wait_for_check("production")
         self.assertEqual(meta["status"], "done")
         self.assertEqual((meta["watch_found"], meta["watch_new"]), (2, 2))
         self.assertEqual(meta["watch_summary"], "Two problems.")
-        self.assertEqual(told, [("sentry", "done", ["API-12", "worker:timeout"])])
+        self.assertEqual(told, [("production", "done", ["API-12", "worker:timeout"])])
         # Only reading tools, and Sentry's write tool refused.
         args = json.loads(Path(str(self.fake) + ".args").read_text())
         allowed = args[args.index("--allowedTools") + 1].split(",")
@@ -138,13 +139,13 @@ class WatchesTest(WatchTestCase):
         self.assertIn("https://sentry.io/issues/12", rows[0]["task"])
 
         # The same problems again: not new, counted, and the next prompt lists them by key.
-        self.assertIn("API-12: TypeError in /v1/meetings", self.watches.prompt(self.watches.get("sentry")))
+        self.assertIn("API-12: TypeError in /v1/meetings", self.watches.prompt(self.watches.get("production")))
         self.watches.set_status(rows[1]["id"], "dismissed")
-        self.watches._update("sentry", last_started_at=None)
+        self.watches._update("production", last_started_at=None)
         told.clear()
-        self.watches.start("sentry", "schedule")
+        self.watches.start("production", "schedule")
         time.sleep(0.3)
-        self.wait_for_check("sentry")
+        self.wait_for_check("production")
         for _ in range(50):
             if told:
                 break
