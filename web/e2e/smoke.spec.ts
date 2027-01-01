@@ -72,14 +72,14 @@ test("Sessions filters by status and opens a session with its summary", async ({
   await page.goto("/v2/#/");
   await page.getByRole("link", { name: "Sessions", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Sessions" })).toBeVisible();
-  await page.getByRole("link", { name: /^Running/ }).click();
-  await expect(page).toHaveURL(/#\/sessions\/running$/);
+  await page.getByRole("link", { name: /^In progress/ }).click();
+  await expect(page).toHaveURL(/#\/sessions\/progress$/);
   await expect(page.getByRole("listitem")).toHaveCount(1);
   await page.getByRole("listitem").first().click({ position: { x: 700, y: 12 } });
   await expect(page.getByRole("heading", { name: "Three of six runs graded, all passing" })).toBeVisible();
   await expect(page.locator(".side").getByText("1 of 2 done")).toBeVisible();
   await page.goBack();
-  await expect(page).toHaveURL(/#\/sessions\/running$/);
+  await expect(page).toHaveURL(/#\/sessions\/progress$/);
 });
 
 test("N opens New task, and number keys do not act on Home behind it", async ({ page }) => {
@@ -195,8 +195,9 @@ test("a session row opens the task, and its thread link opens Slack", async ({ p
   await page.goto("./#/sessions");
   await expect(page.getByRole("listitem")).toHaveCount(3);
   if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/sessions.png` });
+  await page.getByRole("button", { name: "Latest status of Fix the export" }).click();
   await page.context().route("https://example.invalid/**", (r) => r.fulfill({ body: "slack" }));
-  const [opened] = await Promise.all([page.waitForEvent("popup"), page.getByRole("link", { name: "Open thread" }).first().click()]);
+  const [opened] = await Promise.all([page.waitForEvent("popup"), page.getByRole("link", { name: "Slack thread" }).click()]);
   expect(opened.url()).toBe("https://example.invalid/p1");
   await page.bringToFront();
   await page.getByRole("listitem").first().click({ position: { x: 700, y: 12 } }); // on the row, away from its links
@@ -306,5 +307,47 @@ test("titles keep their room on a tablet", async ({ page }) => {
   await stubApi(page, []);
   await page.setViewportSize({ width: 768, height: 1000 });
   await page.goto("./#/sessions");
-  expect((await page.locator(".srow .what").first().boundingBox())!.width).toBeGreaterThan(200);
+  expect((await page.locator(".srow .opens").first().boundingBox())!.width).toBeGreaterThan(200);
+});
+
+for (const width of [1440, 390]) {
+  test(`Later puts a row off from Home at ${width}px`, async ({ page }) => {
+    const calls: string[] = [];
+    await stubApi(page, calls);
+    await page.setViewportSize({ width, height: 844 });
+    await page.goto("./#/");
+    await expect(page.getByRole("option")).toHaveCount(2);
+    await page.getByRole("button", { name: "Remind me later: Let v2.724.1 ship" }).click();
+    const menu = page.getByRole("menu", { name: "Remind me" });
+    for (const item of await menu.getByRole("menuitem").all()) await expect(item).toBeInViewport({ ratio: 1 });
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/later-${width}.png` });
+    await menu.getByRole("menuitem", { name: /Tomorrow/ }).click();
+    await expect(page.getByRole("option")).toHaveCount(1);
+    await expect.poll(() => calls.includes("POST /api/home/later"), { timeout: 9000 }).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+  });
+}
+
+test("Sessions groups tasks by what they ask of you", async ({ page }) => {
+  await stubApi(page, []);
+  const at = Math.floor(Date.now() / 1000) - 4000, base = { bucket: "done", line: "", source: "slack", live: false, at };
+  const pr = (number: number, state: string, more = {}) => ({ url: `https://example.invalid/pull/${number}`, number, repo: "shop", state, ...more });
+  await page.route("**/api/tasks", (r) => r.fulfill({ json: { total: 7, rows: [
+    { ...base, id: "a", title: "Approve the launch", bucket: "needs", group: "you", word: "Your answer" },
+    { ...base, id: "b", title: "Fix the call summary", group: "you", word: "PR to review", prs: [pr(7, "OPEN")] },
+    { ...base, id: "c", title: "Speed up the export", group: "you", word: "CI failing", prs: [pr(8, "OPEN", { ci: "FAILURE" })] },
+    { ...base, id: "d", title: "Company numbers", bucket: "running", group: "progress", word: "Working", line: "Reading the warehouse tables" },
+    { ...base, id: "e", title: "Queue alerts in stage and prod", group: "progress", word: "Merged, not live yet", prs: [pr(9, "MERGED", { deploy: "waiting" })] },
+    { ...base, id: "f", title: "Pages private by default", group: "close", word: "Live", prs: [pr(10, "MERGED", { deploy: "live" })] },
+    { ...base, id: "g", title: "How do refunds work?", group: "close", word: "Done" }] } }));
+  for (const [width, height] of [[1440, 850], [390, 844]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto("./#/sessions");
+    await expect(page.getByRole("region", { name: "Safe to close" }).getByRole("listitem")).toHaveCount(2);
+    await expect(page.getByRole("button", { name: "Close all 2" })).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+    if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/groups-${width}.png` });
+  }
+  await page.getByRole("button", { name: "Latest status of Pages private by default" }).click();
+  await expect(page.getByRole("list", { name: "Pull requests" })).toContainText("shop #10 live");
 });

@@ -9,7 +9,8 @@ export const home = {
     { key: "agent:s1", kind: "agent", title: "Locked out user", href: "#/agent/neo/w4%3Ap1", at: NOW - 300, question: "Approve the sign-up?" },
   ],
   in_flight: [{ key: "run:c", kind: "run", title: "Nightly agents dashboard", href: "#/run/c", at: NOW, needs: "working", line: "grading run 4 of 6", opened: NOW - 2460 }],
-  others: [], moved: [], regressed: [],
+  others: [], moved: [], closable: 12, later: 1,
+  regressed: [1, 2, 3].map((i) => ({ key: `loop:${i}`, kind: "loop", title: `QueueStale ${i}`, href: "https://example.invalid/a", at: NOW - i * 900, line: "fired again" })),
 };
 export const overview = { viewer: { owner: true }, agents: [{ session: "neo", pane_id: "w4:p1", session_id: "s1", title: "Locked out user", status: "idle", cwd: "/home/me/code" },
   { session: "neo", pane_id: "w5:p1", session_id: "s2", title: "Nightly agents dashboard", status: "working" }], runs: [] };
@@ -27,7 +28,7 @@ const LONG = Array.from({ length: 30 }, (_, i) => `Paragraph ${i + 1} of the not
 export const tasks = { total: 3, rows: [
   { id: "r1", title: "Fix the export", bucket: "needs", word: "Needs you", line: "Pick A (rewrite) or B (patch) before I go on", source: "slack", repo: "shop-api", slack: "https://example.invalid/p1", at: NOW - 120, live: true, session: "neo", pane: "w5:p1", sid: "s2", cost: 1.5 },
   { id: "20261218-120000-abcdef", title: "Weekly numbers", bucket: "running", word: "Working", line: "Reading the warehouse tables", source: "slack", repo: "", slack: "https://example.invalid/p2", at: NOW - 30, live: false },
-  { id: "r3", title: "Old question", bucket: "done", word: "Done", line: "Answered in the thread", source: "dashboard", repo: "shop-web", at: NOW - 90000, live: false, cost: 0.4 }] };
+  { id: "r3", title: "Old question", bucket: "done", word: "Done", line: "Answered in the thread", source: "dashboard", repo: "shop-web", at: NOW - 90000, live: false, cost: 0.4, group: "close" }] };
 const RUN_EVENTS = [{ kind: "prompt", title: "You", body: "Why is <https://example.invalid/t|this thread> stuck?" },
   { kind: "text", title: "Claude", body: LONG }, { kind: "tool_call", title: "Bash", body: "gh pr view 7" }, { kind: "tool_result", body: "https://example.invalid/pull/7" },
   { kind: "text", title: "Claude", body: "## Fixed\n\n- **Cause:** the `retry` flag\n- PR: [#7](https://example.invalid/pull/7)\n\n| Check | Result |\n|---|---|\n| Tests | pass |" }];

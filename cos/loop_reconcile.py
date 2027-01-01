@@ -34,7 +34,7 @@ log = logging.getLogger(__name__)
 ALERT_QUIET_HOURS = 48
 MERGED = STAGES.index("merged")
 PR_URL = re.compile(r"^https://github\.com/([^/]+)/([^/]+)/pull/(\d+)")
-DOCS = re.compile(r"(^|/)docs?/|\.(md|mdx|rst|txt)$|(^|/)(README|CHANGELOG|LICENSE)[^/]*$", re.I)
+DOCS = re.compile(r"(^|/)docs?/|\.(md|mdx|rst)$|(^|/)(README|CHANGELOG|LICENSE)[^/]*$", re.I)
 PROD_PATH = re.compile(r"(^|/)envs/prod/|(^|/)selections/prod/")
 BATCH = 40  # PRs per GraphQL query
 

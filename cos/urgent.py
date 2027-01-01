@@ -53,7 +53,13 @@ def due(payload: dict, now: float, base_url: Optional[str] = None, local_hour: O
         out.append({"ledger": _ledger_key(r, "regressed"), "reason": "regressed",
                     "text": f":rotating_light: *Regressed:* {_link(r.get('href', ''), base_url, r['title'])}: {r.get('line', '')}"
                             + (f"\n_Evidence:_ {r['evidence']}" if r.get("evidence") else "")})
+    for d in payload.get("decide", []) + payload.get("unfinished", []) + payload.get("reviews", []):
+        if d.get("reminded_at"):  # they asked to be told now, whatever it is
+            out.append({"ledger": f"{d['key']}|reminder|{int(d['reminded_at'])}", "reason": "reminder",
+                        "text": f":alarm_clock: *Reminder:* {_link(d.get('href', ''), base_url, d['title'])}\n{d.get('question') or d.get('line') or ''}"})
     for d in payload.get("decide", []):
+        if d.get("reminded_at"):
+            continue
         if d.get("kind") == "mention":  # someone is waiting on the owner: tell them now, with neo's draft
             hour = datetime.fromtimestamp(now).hour if local_hour is None else local_hour
             if not NUDGE_HOURS[0] <= hour < NUDGE_HOURS[1]:

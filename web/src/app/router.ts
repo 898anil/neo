@@ -13,8 +13,9 @@ export type Route =
   | { name: "memory" }
   | { name: "past"; path: string };
 
-export const SESSION_FILTERS = ["all", "running", "needs", "waiting", "done", "stopped", "failed", "closed"] as const;
+export const SESSION_FILTERS = ["all", "you", "progress", "close", "closed"] as const;
 export type SessionFilter = (typeof SESSION_FILTERS)[number];
+const OLD_FILTERS: Record<string, SessionFilter> = { running: "progress", waiting: "progress", needs: "you", stopped: "you", failed: "you", done: "close" }; // saved links
 
 const HOME: Route = { name: "home" };
 const RUN_ID = /^\d{8}-\d{6}-[0-9a-f]{6}$/;
@@ -39,7 +40,7 @@ export function parseRoute(hash: string): Route {
   if ((name === "past" || name === "session") && a && decoded.length === 2) return { name: "past", path: a }; // #/session/<path>: old links
   if ((name === "watches" || name === "finding") && a && decoded.length === 2) return { name: "watches", finding: a }; // #/finding/<id>: old Slack links
   if (name === "sessions" && decoded.length <= 2) {
-    return { name, filter: (SESSION_FILTERS as readonly string[]).includes(a) ? (a as SessionFilter) : "all" };
+    return { name, filter: (SESSION_FILTERS as readonly string[]).includes(a) ? (a as SessionFilter) : (Object.hasOwn(OLD_FILTERS, a ?? "") && OLD_FILTERS[a]) || "all" };
   }
   return HOME;
 }

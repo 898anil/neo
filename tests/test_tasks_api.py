@@ -28,6 +28,34 @@ class TasksApiTest(Base):
             h.do_GET()
         listing.assert_not_called()
 
+    def test_a_reminder_is_set_for_the_one_who_asks_and_only_with_sane_input(self):
+        import json
+        import time
+
+        def later(body, token="owner-secret"):
+            h = self.handler("/api/home/later", method="POST", headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"}, body=json.dumps(body).encode())
+            h.do_POST()
+            return h.out[-1][0] if h.out else None
+
+        until = time.time() + 3600
+        self.assertEqual(later({"items": [{"key": "run:a", "at": 5}], "until": until}), 200)
+        from cos import reminders
+        self.assertEqual(list(reminders.STORE.read()), ["owner|run:a"])
+        for bad in ({}, {"items": []}, {"items": [{"at": 5}], "until": until}, {"items": [{"key": "run:a"}], "until": 5}, {"items": "x", "until": until}):
+            self.assertEqual(later(bad), 400)
+        self.assertNotEqual(later({"items": [{"key": "run:b"}], "until": until}, token="wrong"), 200)
+
+        class Theirs:  # what a person's own dashboard may put off: their items, under their name
+            _on_my_home = lambda self, user, key: key == "run:mine"  # noqa: E731
+            _json = lambda self, data, status=200: ("ok", data)  # noqa: E731
+            _error = lambda self, status, why: ("no", int(status))  # noqa: E731
+        from cos.server import Handler
+        Theirs._later = Handler._later
+        post = lambda key: Handler._person_post(Theirs(), "UOTHER01", ["api", "home", "later"], {"items": [{"key": key, "at": 1}], "until": until})  # noqa: E731
+        self.assertEqual(post("run:mine")[0], "ok")
+        self.assertEqual(post("run:other"), ("no", 404))
+        self.assertIn("UOTHER01|run:mine", reminders.STORE.read())
+
     def test_the_lean_overview_leaves_out_findings(self):
         with patch("cos.watches.open_findings", return_value=[{"id": "f1", "title": "t"}]):
             self.assertNotIn("findings", self.ask("/api/overview?view=lean")[1])

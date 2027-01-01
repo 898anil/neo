@@ -12,7 +12,7 @@ import time
 from typing import Callable, Optional
 from urllib.parse import quote
 
-from . import conclusion, fleet, progress
+from . import conclusion, fleet, progress, reminders
 from .loops import STAGE_LABELS, STAGES
 
 DECIDE_ATTENTION = {"approve", "reply", "stuck", "failed"}
@@ -168,7 +168,7 @@ def _group_topics(rows: list[dict]) -> list[dict]:
     for r in rows:
         t = r.get("topic")
         if t and t in by_topic:
-            by_topic[t].setdefault("also", []).append({"key": r["key"], "title": r["title"], "href": r["href"]})
+            by_topic[t].setdefault("also", []).append({"key": r["key"], "title": r["title"], "href": r["href"], "at": r.get("at")})
             continue
         if t:
             by_topic[t] = r
@@ -224,7 +224,9 @@ def needs_of(it: dict, card: Optional[dict], seen: Callable[[str], float]) -> tu
     # An unread ask from an older stop stays, unless the latest stop's own Status line says how it ended (the
     # owner may have answered in the terminal, which never marks the card seen).
     open_ask = bool(card.get("needs_you")) and not_closed and (card_current or (not opened and not status))
-    if it["attention"] in DECIDE_ATTENTION:
+    # Close puts away a question or a failure until something new; an approval or a stuck agent still blocks the work.
+    put_away = it["attention"] in ("reply", "failed") and it["at"] and seen(waiting_key(it["key"])) >= it["at"]
+    if it["attention"] in DECIDE_ATTENTION and not put_away:
         return "you", False, card
     if open_ask and kind == "decide":
         return "you", opened, card
@@ -284,7 +286,9 @@ def _doing_line(it: dict) -> str:
 
 def build(overview: dict, loops_rows: list[dict], cards_by_key: dict, since: float, now: float,
           seen: Optional[Callable[[str], float]] = None, mentions: Optional[list] = None,
-          traces: Optional[dict] = None) -> dict:
+          traces: Optional[dict] = None, put_off: Optional[Callable[[list], tuple]] = None) -> dict:
+    """put_off: takes out the rows the person put off (cos/reminders.split), before rows on one topic become one: a new
+    question must not be hidden behind the one they put off."""
     _seen = seen or (lambda key: 0.0)
     seen = lambda key: _seen(key) or 0.0  # noqa: E731 - a missing key is never seen
     traces = traces or {}
@@ -380,9 +384,13 @@ def build(overview: dict, loops_rows: list[dict], cards_by_key: dict, since: flo
     decide.extend(mention_row(m, now) for m in mentions or [])
     # An agent or person asking you comes before an alert that stalled (those pile up over days and would
     # bury a fresh question); then waiting on someone it is, then the ones neo can do on a tap, then the longest waiting.
-    decide.sort(key=lambda d: (bool(d.get("stalled")), not d.get("urgent"), not d.get("do_it"), -d["age"]))
+    later = 0
+    if put_off:
+        (decide, asked), (unfinished, stopped) = put_off(decide), put_off(unfinished)
+        later = asked + stopped
+    decide.sort(key=lambda d: (not d.get("reminded_at"), bool(d.get("stalled")), not d.get("urgent"), not d.get("do_it"), -d["age"]))
     decide = _group_topics(_merge_shared_prs(decide))
-    unfinished.sort(key=lambda u: -(u.get("at") or 0))
+    unfinished.sort(key=lambda u: (not u.get("reminded_at"), -(u.get("at") or 0)))
     others = _group_topics(sorted(others, key=lambda o: -(o.get("at") or 0)))
     moved.sort(key=lambda m: -m["at"])
     in_flight.sort(key=lambda m: -(m.get("at") or 0))
@@ -394,7 +402,7 @@ def build(overview: dict, loops_rows: list[dict], cards_by_key: dict, since: flo
                    "regressed": len(regressed), "moved": len(moved),
                    "in_flight": len(in_flight), "others": len(others), "monitoring": len(monitoring), "quiet": quiet},
         "decide": decide, "unfinished": unfinished, "regressed": regressed, "moved": moved, "in_flight": in_flight,
-        "others": others, "monitoring": monitoring, "quiet": quiet,
+        "others": others, "monitoring": monitoring, "quiet": quiet, "later": later,
     }
 
 
@@ -411,9 +419,34 @@ def home(since: Optional[float] = None, viewer: Optional[str] = fleet.EVERYONE) 
     since = fleet.seen.get(seen_key(viewer)) if since is None else since
     rows = loops.listing(viewer=viewer)  # each person's follow-ups: their watches' findings (the owner's: also alerts, PRs)
     runs = fleet.mine(list_runs(500), viewer)
-    return build(overview, rows, cards_for(viewer, overview), since=since, now=time.time(), seen=fleet.seen.get,
+    now = time.time()
+    page = build(overview, rows, cards_for(viewer, overview), since=since, now=now, seen=fleet.seen.get,
                  mentions=mentions.open_items(None if owner else viewer),
-                 traces={**thread_runs(runs=runs), **loop_traces(rows, overview, runs)})
+                 traces={**thread_runs(runs=runs), **loop_traces(rows, overview, runs)},
+                 put_off=lambda found: reminders.split(viewer, found, now))
+    return with_tasks(page, viewer)
+
+
+def with_tasks(page: dict, viewer: Optional[str]) -> dict:
+    """"reviews": the other tasks the Sessions page has under "Needs you" (a pull request to review, a question from
+    some days ago, which the overview no longer lists), and "closable": how many are safe to close."""
+    from . import tasks
+
+    rows = [r for r in tasks.listing(viewer)["rows"] if not r.get("closed")]
+    on_page = set()
+    for r in [r for name in ("decide", "unfinished", "in_flight", "others") for r in page[name] if not r.get("idle")]:
+        on_page |= {r["key"], *(a["key"] for a in r.get("also") or [])}
+    reviews = []
+    for r in rows:
+        if r["bucket"] == "stopped" and not r.get("reminded_at"):
+            continue  # someone stopped it: Sessions has it, Home does not ask about it
+        if not r["id"] or r["group"] != "you" or on_page & {f"run:{r['id']}", f"agent:{r.get('sid')}"}:
+            continue
+        pr = next((p["url"] for p in r["prs"] if p["state"] == "OPEN"), None) if r["bucket"] == "done" else None
+        reviews.append({"key": f"run:{r['id']}", "kind": "run", "title": r.get("headline") or r["title"], "href": f"#/run/{r['id']}", "at": r["at"],
+                        "age": page["now"] - r["at"], "question": r["word"], "line": r["line"], "pr_href": pr, "task": r,
+                        **({"reminded_at": r["reminded_at"]} if r.get("reminded_at") else {})})
+    return {**page, "reviews": reviews, "closable": sum(1 for r in rows if r["group"] == "close")}
 
 
 def cards_for(viewer: Optional[str], overview: dict) -> dict:

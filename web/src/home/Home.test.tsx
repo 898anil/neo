@@ -115,9 +115,80 @@ it("lists what stopped before finishing, and closes it", async () => {
   rerenderHome({ ...data, decide: [], unfinished: [row({ key: "agent:u", href: "#/agent/neo/w9%3Ap1", title: "Migrate the table", line: "half the rows moved", result: "partial" })] });
   const section = screen.getByRole("region", { name: "Stopped before finishing" });
   expect(within(section).getByRole("link", { name: "Migrate the table" })).toHaveAttribute("href", "#/agent/neo/w9%3Ap1/u");
-  expect(within(section).getByText("half the rows moved")).toBeInTheDocument();
   expect(screen.getByText("1 stopped before finishing.")).toBeInTheDocument();
   fireEvent.click(within(section).getByRole("button", { name: "Close Migrate the table" }));
   expect(screen.queryByRole("region", { name: "Stopped before finishing" })).toBeNull();
   expect(calls).toContain("/api/home/close");
+});
+
+it("Remind me later takes the row away at once and sends the time picked", async () => {
+  const bodies: unknown[] = [];
+  const { calls } = setup();
+  vi.mocked(fetch).mockImplementation((input, init) => { calls.push(String(input)); if (init?.body) bodies.push(JSON.parse(String(init.body))); return Promise.resolve(new Response('{"ok":true}')); });
+  fireEvent.click(screen.getByRole("button", { name: "Remind me later: Let v2.724.1 ship" }));
+  const before = Date.now() / 1000;
+  fireEvent.click(screen.getByRole("menuitem", { name: /In 1 hour/ }));
+  expect(screen.getAllByRole("option")).toHaveLength(1);
+  await waitFor(() => expect(calls).toContain("/api/home/later"));
+  const sent = bodies.find((b) => (b as { until?: number }).until) as { items: unknown; until: number };
+  expect(sent.items).toEqual([{ key: "run:a", at: NOW - 60 }]);
+  expect(Math.abs(sent.until - before - 3600)).toBeLessThan(5);
+});
+
+it("L opens the menu, Escape shuts it, and Undo keeps the row", () => {
+  const { calls } = setup(80);
+  fireEvent.keyDown(window, { key: "l" });
+  const menu = screen.getByRole("menu", { name: "Remind me" });
+  expect(document.activeElement).toBe(within(menu).getAllByRole("menuitem")[0]);
+  fireEvent.keyDown(document.activeElement!, { key: "ArrowDown" });
+  expect(document.activeElement).toBe(within(menu).getAllByRole("menuitem")[1]);
+  fireEvent.keyDown(document.activeElement!, { key: "Escape" });
+  expect(screen.queryByRole("menu")).toBeNull();
+  fireEvent.keyDown(window, { key: "l" });
+  fireEvent.click(screen.getByRole("menuitem", { name: /Tomorrow/ }));
+  expect(screen.getAllByRole("option")).toHaveLength(1);
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(screen.getAllByRole("option")).toHaveLength(2);
+  expect(calls).not.toContain("/api/home/later");
+});
+
+it("shows a PR that waits for you, one row for alerts that came back, and what can be closed", () => {
+  setup();
+  const opened = vi.spyOn(window, "open").mockReturnValue(null);
+  const task = { id: "r9", title: "Fix it", bucket: "done" as const, word: "PR to review", line: "", at: NOW, live: false };
+  rerenderHome({ ...data, decide: [], closable: 41, later: 2, reviews: [row({ key: "run:r9", title: "Fix it", question: "PR to review", pr_href: "https://x.invalid/7", task })],
+    regressed: [1, 2, 3].map((i) => row({ key: `loop:${i}`, kind: "loop", title: `Alert ${i}`, href: "#/x" })) });
+  fireEvent.keyDown(window, { key: "1" });
+  expect(opened).toHaveBeenCalledWith("https://x.invalid/7", "_blank", "noreferrer");
+  expect(screen.getByText("3 alerts came back")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "41 finished tasks are safe to close" })).toHaveAttribute("href", "#/sessions/close");
+  expect(screen.getByText("2 put off for later")).toBeInTheDocument();
+});
+
+it("closing a finished task from Home gives the time to undo", async () => {
+  const { calls } = setup(80);
+  const task = { id: "r9", title: "Fix it", bucket: "done" as const, word: "PR to review", line: "", at: NOW, live: true, session: "neo", pane: "w1:p1" };
+  rerenderHome({ ...data, decide: [], reviews: [row({ key: "run:r9", title: "Fix it", question: "PR to review", pr_href: "https://x.invalid/7", task })] });
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(screen.queryAllByRole("option")).toHaveLength(0);
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(screen.getAllByRole("option")).toHaveLength(1);
+  await act(() => new Promise((r) => setTimeout(r, 160)));
+  expect(calls).not.toContain("/api/tasks/close");
+});
+
+it("a closed row that asks again is shown, and a reminder whose time has come goes first", async () => {
+  const { finishClose } = setup();
+  fireEvent.click(within(screen.getAllByRole("option")[1]).getByRole("button", { name: "Close" }));
+  finishClose();
+  await waitFor(() => expect(screen.getAllByRole("option")).toHaveLength(2)); // this page still has it: it asked something new
+  rerenderHome({ ...data, decide: [...data.decide, row({ key: "run:back", title: "Was put off", reminded_at: NOW })] });
+  expect(screen.getAllByRole("option")[0]).toHaveTextContent("ReminderWas put off");
+});
+
+it("Close on a mention dismisses it", () => {
+  const { calls } = setup();
+  rerenderHome({ ...data, decide: [row({ key: "mention:m1", kind: "mention", title: "Kim tagged you" })] });
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(calls).toContain("/api/mentions/m1/dismiss");
 });
