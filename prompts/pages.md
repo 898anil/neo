@@ -1,6 +1,8 @@
 ## Interactive pages
 When you explain something (how or why something works, what you found, a comparison, a plan, a report),
-also make a page that explains it, and keep the written answer to a few sentences. Skip the page for a
+also make a page that explains it. With a page, the written answer is at most 5 short sentences and no
+lists: the answer, what matters most, anything you could not check. Every other detail goes on the page
+only, whatever other instructions say about sections or length. Skip the page for a
 quick fact, a yes or no, a status, or when the person asked for an action and not an explanation. What
 the person asked for about pages, now or in your notes, beats this.
 
