@@ -210,7 +210,7 @@ test("a run shows its pictures, and they open large", async ({ page }) => {
   await page.route("**/api/runs/20261218-120000-abcdef/media**", (r) => r.fulfill({ json: { media: ["one.png", "two.png"].map((name) => ({ key: name, name, type: "image", size: 9, mtime: 1, refs: [name] })) } }));
   await page.route("**/api/runs/20261218-120000-abcdef/media/*", (r) => r.fulfill({ contentType: "image/png", body: png }));
   await page.goto("./#/run/20261218-120000-abcdef/log");
-  await page.getByRole("region", { name: "Images and videos" }).getByRole("button", { name: "Open two.png" }).click();
+  await page.getByRole("region", { name: "Pages, images and videos" }).getByRole("button", { name: "Open two.png" }).click();
   await expect(page.getByRole("dialog", { name: "two.png" })).toBeVisible();
   await page.getByRole("button", { name: "Previous" }).click(); // the first one: the keys must still work
   await expect(page.getByRole("dialog", { name: "one.png" })).toBeVisible();
@@ -218,6 +218,47 @@ test("a run shows its pictures, and they open large", async ({ page }) => {
   await expect(page.getByRole("dialog", { name: "two.png" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("dialog")).toHaveCount(0);
+});
+
+test("a link from Slack opens the page an agent made, cut off from the dashboard", async ({ page }) => {
+  await stubApi(page, []);
+  const html = `<!doctype html><button onclick="this.textContent='worked'">try</button><p id=a></p><script>
+    let seen = "";
+    try { seen += parent.document.title; } catch { seen += "no parent, "; }
+    try { seen += document.cookie; } catch { seen += "no cookies, "; }
+    fetch("/api/home").then(() => "api", () => "no api").then((s) => { a.textContent = seen + s; });
+  </script>`;
+  const file = { key: "k1", name: "why-it-failed.neo.html", type: "page", size: 9, mtime: 1, refs: ["why-it-failed.neo.html"] };
+  await page.route("**/api/runs/20261218-120000-abcdef/media**", (r) => r.fulfill({ json: { media: [file] } }));
+  await page.route("**/api/runs/20261218-120000-abcdef/media/*", (r) => r.fulfill({
+    contentType: "text/html", body: html,
+    headers: { "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; sandbox allow-scripts" },
+  }));
+  await page.goto("./#/run/20261218-120000-abcdef/page/why-it-failed.neo.html");
+  const frame = page.frameLocator("iframe");
+  await expect(async () => { // a click can come before Chrome sends clicks to a new sandboxed frame
+    await frame.getByRole("button").click();
+    await expect(frame.getByRole("button", { name: "worked" })).toBeVisible({ timeout: 500 });
+  }).toPass({ timeout: 10000 });
+  await expect(frame.locator("#a")).toHaveText("no parent, no cookies, no api");
+  await page.getByRole("dialog").getByRole("button", { name: /^Close/ }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page).toHaveURL(/#\/run\/20261218-120000-abcdef$/);
+});
+
+test("a page saved again stays open in its new version, and doesn't take you from what you opened next", async ({ page }) => {
+  await stubApi(page, []);
+  let version = 1;
+  const row = (key: string, name: string, type: string) => ({ key, name, type, size: 9, mtime: 1, refs: [name] });
+  await page.route("**/api/runs/20261218-120000-abcdef/media**", (r) => r.fulfill({ json: { media: [row(`k${version}`, "why.neo.html", "page"), row("p", "one.png", "image")] } }));
+  await page.route("**/api/runs/20261218-120000-abcdef/media/*", (r) => r.fulfill({ contentType: "text/html", body: `<!doctype html><p>version ${r.request().url().slice(-1)}</p>` }));
+  await page.goto("./#/run/20261218-120000-abcdef/page/why.neo.html");
+  await expect(page.frameLocator("iframe").getByText("version 1")).toBeVisible();
+  version = 2;
+  await expect(page.frameLocator("iframe").getByText("version 2")).toBeVisible({ timeout: 20000 });
+  await expect(page).toHaveURL(/page\/why\.neo\.html$/);
+  await page.getByRole("button", { name: "Next" }).click();
+  await expect(page.getByRole("dialog", { name: "one.png" })).toBeVisible();
 });
 
 test("the keyboard moves through sessions and opens one", async ({ page }) => {

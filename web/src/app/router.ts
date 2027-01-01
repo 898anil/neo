@@ -4,7 +4,7 @@ export type Route =
   | { name: "home" }
   | { name: "item"; key: string }
   | { name: "agent"; session: string; pane: string; sid?: string }
-  | { name: "run"; id: string; log?: boolean }
+  | { name: "run"; id: string; log?: boolean; page?: string }
   | { name: "sessions"; filter: SessionFilter }
   | { name: "settings" }
   | { name: "prs" }
@@ -35,6 +35,7 @@ export function parseRoute(hash: string): Route {
   if (name === "agent" && a && b && c && decoded.length === 4) return { name, session: a, pane: b, sid: c };
   if (name === "run" && a && decoded.length === 2) return { name, id: a };
   if (name === "run" && a && b === "log" && decoded.length === 3) return { name, id: a, log: true };
+  if (name === "run" && a && b === "page" && c && decoded.length === 4) return { name, id: a, page: c }; // a page in a Slack answer
   if ((name === "settings" || name === "prs") && decoded.length === 1) return { name };
   if ((name === "watches" || name === "history" || name === "memory") && decoded.length === 1) return { name };
   if ((name === "past" || name === "session") && a && decoded.length === 2) return { name: "past", path: a }; // #/session/<path>: old links
@@ -53,7 +54,7 @@ export function routeHref(route: Route): string {
     case "agent":
       return `#/agent/${e(route.session)}/${e(route.pane)}${route.sid ? `/${e(route.sid)}` : ""}`;
     case "run":
-      return `#/run/${e(route.id)}${route.log ? "/log" : ""}`;
+      return `#/run/${e(route.id)}${route.page ? `/page/${e(route.page)}` : route.log ? "/log" : ""}`;
     case "sessions":
       return route.filter === "all" ? "#/sessions" : `#/sessions/${route.filter}`;
     case "settings":

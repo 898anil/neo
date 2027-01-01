@@ -73,7 +73,7 @@ def agent_brief(cwd: Optional[str] = None, user: Optional[str] = None) -> Option
         remembered = learn.brief(cwd, user=user)
     except Exception:  # noqa: BLE001 - memory is a bonus, the task is what matters
         remembered = ""
-    parts = [p for p in (_base_brief(), who, remembered) if p]
+    parts = [p for p in (_base_brief(), read_prompt("pages.md"), who, remembered) if p]
     return "\n\n".join(parts) or None
 
 

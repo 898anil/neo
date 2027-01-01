@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { fileSize, mediaUrl, type MediaItem } from "./media";
+import { fileSize, mediaUrl, pageTitle, type MediaItem } from "./media";
 import "./media.css";
 
 /** One picture or video, large. Arrow keys go through the rest, Esc closes; a click zooms a picture where you clicked. */
@@ -39,7 +39,7 @@ export function Viewer({ items, at, runId, onMove, onClose }: {
         else if (e.key === "ArrowLeft" && !onVideo) go(-1);
         else if (e.key === "ArrowRight" && !onVideo) go(1);
         else if (e.key === "Tab") {
-          const stops = [...box.current!.querySelectorAll<HTMLElement>("button:not(:disabled), a[href], video")];
+          const stops = [...box.current!.querySelectorAll<HTMLElement>("button:not(:disabled), a[href], video, iframe")];
           const edge = e.shiftKey ? stops[0] : stops[stops.length - 1];
           if (document.activeElement === edge || document.activeElement === box.current && e.shiftKey) {
             e.preventDefault();
@@ -50,14 +50,16 @@ export function Viewer({ items, at, runId, onMove, onClose }: {
         e.preventDefault();
       }}>
       <header>
-        <b className="ellipsis">{item.name}</b>
+        <b className="ellipsis">{item.type === "page" ? pageTitle(item.name) : item.name}</b>
         <span className="num">{[items.length > 1 && `${index + 1} of ${items.length}`, fileSize(item.size)].filter(Boolean).join(" · ")}</span>
         <span className="grow" />
         <a className="btn" href={src} download={item.name}>Download</a>
         <button type="button" className="btn" onClick={onClose}>Close <kbd>Esc</kbd></button>
       </header>
-      <div className={`stage${zoom ? " zoomed" : ""}`} ref={stage} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+      <div className={`stage${zoom ? " zoomed" : ""}${item.type === "page" ? " page" : ""}`} ref={stage} onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
         {broken ? <p className="viewer-none">This {item.type} can't be shown here. Download it to open it.</p>
+          : item.type === "page" // an origin of its own: it can't read the dashboard or call neo (cos/media.py PAGE_POLICY)
+            ? <iframe key={src} src={src} title={pageTitle(item.name)} sandbox="allow-scripts allow-popups allow-popups-to-escape-sandbox" />
           : item.type === "video" ? <video key={src} src={src} controls autoPlay playsInline onError={() => setBroken(true)} />
           : (
             <img key={src} src={src} alt={item.name} onError={() => setBroken(true)} onClick={(e) => {

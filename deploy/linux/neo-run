@@ -524,8 +524,13 @@ def media_type(head: bytes):
     return None
 
 
+def is_page(path: str, head: bytes, size: int) -> bool:
+    """A page an agent made for the dashboard (cos/media.py is_page)."""
+    return path.endswith(".neo.html") and size <= 8 * 1024 * 1024 and head.lstrip(b"\xef\xbb\xbf \t\r\n")[:14].lower() == b"<!doctype html"
+
+
 def open_media(home: Path, path: str):
-    """(fd, {path, size, mtime, type}) of a picture or video in this home and in no hidden folder; None for the rest.
+    """(fd, {path, size, mtime, type}) of a picture, video or page in this home and in no hidden folder; None for the rest.
     The same rules as cos/media.py look()."""
     real = os.path.realpath(home / path[2:] if path.startswith("~/") else path)
     root = os.path.realpath(home)
@@ -542,7 +547,8 @@ def open_media(home: Path, path: str):
         return None
     try:
         info = os.fstat(fd)
-        kind = media_type(os.pread(fd, 32, 0)) if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_MEDIA else None
+        head = os.pread(fd, 32, 0) if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_MEDIA else b""
+        kind = media_type(head) or ("text/html" if is_page(real, head, info.st_size) else None)
     except OSError:
         kind = None
     if not kind:
