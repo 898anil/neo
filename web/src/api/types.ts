@@ -88,12 +88,12 @@ export type Finding = {
 };
 export type Watch = {
   id: string; name: string; every: number; hours: "work" | "always" | string; enabled: boolean; instructions: string;
-  running?: boolean; open?: number;
+  running?: boolean; open?: number; blind?: string;
   last_run?: { id: string; status: string; created_at: string; watch_summary?: string; cost_usd?: number } | null;
 };
 export type SystemWatch = {
   id: string; name: string; kind?: string; loaded?: boolean | null; running?: boolean; last_exit?: number | null; last_run?: string | null;
-  schedule: string; summary?: string; about?: string; open?: number; breaches?: { key: string; since?: string; detail?: string }[];
+  schedule: string; blind?: string; summary?: string; about?: string; open?: number; breaches?: { key: string; since?: string; detail?: string }[];
 };
 export type WatchData = { watches: Watch[]; findings: Finding[]; templates: { name: string; instructions: string }[]; system?: SystemWatch[];
   closed?: Finding[]; closed_total?: number; later?: Finding[] };

@@ -40,6 +40,7 @@ SEVERITIES = ("high", "medium", "low")
 OPEN = ("new", "working")
 RECHECK_DAYS = 7
 CLOSE_DAYS = 14
+CLEAN_DAYS = 7  # two rechecks this far apart that both find nothing close a finding, also a high one
 RECHECK_MOST = 8  # old findings one check looks at again
 SWEEP_EVERY = 3600  # seconds
 MOST_LATER_DAYS = 60
@@ -67,11 +68,15 @@ READ_ONLY_TOOLS = [
 ]
 # Tools of an allowed connector that change things.
 DENIED_TOOLS = ["mcp__claude_ai_Sentry__update_issue"]
+# More that one of the owner's watches may use: "tools" in watches.json (save() never takes it from a request).
+EXTRA_TOOLS = {"billing": "Bash(neo-billing:*)"}  # deploy/linux/neo-billing: cost totals, no SQL
 
 FINDINGS_SCHEMA = {
     "type": "object",
     "properties": {
         "summary": {"type": "string", "description": "Two or three sentences: what you checked and the overall state."},
+        "blind": {"type": "string", "description": "Empty, unless a read you needed was refused or failed and you got no answer another way: "
+                  "then what, and the error, in one sentence. Not for data you chose not to read."},
         "findings": {
             "type": "array",
             "items": {
@@ -385,7 +390,7 @@ def prompt(watch: dict) -> str:
             *(f"- {f['key']}: {f['title']} (last seen {f['last_seen'][:10]}){' ' + f['link'] if f.get('link') else ''}\n  {' '.join((f.get('what') or '').split())[:300]}"
               for f in again),
             "fixed: only with proof, such as the fix is live, or the same code ran since without the error. Not seeing it in a "
-            "short window is not proof. still: it happens today. not_seen: you read its source for the last days and it was not "
+            "short window is not proof. still: it happens today. not_seen: you read its source for the last 7 days and it was not "
             "there, but nothing proves a fix. unknown: you could not read its source, or could not tell."] if again else []),
         "",
         "Rules:",
@@ -397,13 +402,18 @@ def prompt(watch: dict) -> str:
         "- key: stable across checks (a Sentry short id, or service:error-signature).",
         "- next_step: concrete instructions a coding agent can follow to find the root cause and fix it "
         "(which repo, where to look, how to reproduce).",
-        "- Nothing wrong: return no findings and say so in the summary. A source you could not reach: say so in the summary.",
+        "- Nothing wrong: return no findings and say so in the summary.",
+        "- blind: only when a read you needed was refused or failed, so you cannot tell. Never call that healthy. Leave it empty when you could tell.",
     ])
 
 
-def cli_args() -> tuple[list[str], list[str]]:
+def cli_args(watch: Optional[dict] = None) -> tuple[list[str], list[str]]:
     """(every turn, first turn only): tools limited to reading; the answer in the findings shape."""
+    from .people import is_owner
+
     extra = [t.strip() for t in os.environ.get("NEO_WATCH_TOOLS", "").split(",") if t.strip()]
+    if watch and (not watch.get("owner") or is_owner(watch["owner"])):
+        extra += [EXTRA_TOOLS[t] for t in watch.get("tools") or [] if t in EXTRA_TOOLS]
     every_turn = ["--allowedTools", ",".join(READ_ONLY_TOOLS + extra), "--disallowedTools", ",".join(DENIED_TOOLS)]
     return every_turn, ["--json-schema", json.dumps(FINDINGS_SCHEMA)]
 
@@ -429,7 +439,7 @@ def start(watch_id: str, source: str = "schedule") -> Optional[dict]:
             # their role decides what of the owner's is lent to it (GitHub to full only), as for their runs
             cwd, extra = accounts.cwd_for(account, None), {"account": account, "slack_user": watch["owner"],
                                                            "role": role(watch["owner"])}
-        every_turn, first_turn = cli_args()
+        every_turn, first_turn = cli_args(watch)
         if watch.get("owner"):
             from .people import is_owner
             if not is_owner(watch["owner"]):
@@ -535,6 +545,7 @@ def finish(watch: dict, run: Run, started: str) -> list[dict]:
                 continue
             worse = item.get("worse") is True or (fields["severity"] == "high" and f.get("severity") != "high")
             f.update(fields, last_seen=now, run_id=run.id, times_seen=f.get("times_seen", 1) + 1)
+            f.pop("clean_at", None)
             if worse:
                 f.pop("later", None)
             if f["status"] == "resolved" or (f["status"] == "dismissed" and worse):
@@ -553,22 +564,41 @@ def finish(watch: dict, run: Run, started: str) -> list[dict]:
             if not proof:
                 continue
             f["recheck"] = proof
+            # The first clean look since it was last seen. One from before clean_at existed counts too.
+            clean = f.get("clean_at") or (f["looked_at"] if _looked_again(f) else None)
             if item.get("state") in ("fixed", "still", "not_seen"):
                 f["looked_at"] = now  # its source was read; rechecked_at alone only says it had its turn
             if item.get("state") == "still":
                 f["last_seen"] = now
+                f.pop("clean_at", None)
             elif item.get("state") == "fixed":
                 closed.append(_close(f, f"Checked again: {proof}", now))
+            elif item.get("state") == "not_seen":
+                f["clean_at"] = clean or now
+                if _age_days(f, "clean_at") >= CLEAN_DAYS:
+                    closed.append(_close(f, f"Two clean checks at least {CLEAN_DAYS} days apart. The last: {proof}", now))
         _write("findings.json", store)
     _drop_loops(closed)
-    run.update_meta(watch_summary=str(answer.get("summary") or "")[:2000], watch_found=len(answer["findings"]),
+    blind = " ".join(str(answer.get("blind") or "").split())[:300]
+    run.update_meta(watch_blind=blind, watch_summary=str(answer.get("summary") or "")[:2000], watch_found=len(answer["findings"]),
                     watch_new=len(new), watch_closed=len(closed))
     try:  # when this check started, in local time (the next check looks from there)
         started = datetime.fromisoformat(started).astimezone().replace(tzinfo=None).isoformat(timespec="seconds")
     except ValueError:
         started = datetime.now().isoformat(timespec="seconds")
-    _update(watch["id"], last_ok_at=started)
+    # A check that could not see leaves last_ok_at alone: the next one then covers that time too.
+    _update(watch["id"], blind=blind, **({} if blind else {"last_ok_at": started, "blind_told": False}))
     return new
+
+
+def tell_blind(watch_id: str) -> bool:
+    """Whether to say that this watch can't see: once, until a check can see again."""
+    with _locked():
+        watch = get(watch_id)
+        if not watch or not watch.get("blind") or watch.get("blind_told"):
+            return False
+        _update(watch_id, blind_told=True)
+        return True
 
 
 def _age_days(f: dict, *fields: str) -> float:
@@ -598,7 +628,7 @@ def _close(f: dict, why: str, now: str) -> str:
 
 def _reopen(f: dict, now: str) -> None:
     f.update(status="new", status_at=now)
-    for k in ("closed_why", "later", "recheck", "rechecked_at", "looked_at"):
+    for k in ("closed_why", "later", "recheck", "rechecked_at", "looked_at", "clean_at"):
         f.pop(k, None)
 
 
@@ -627,7 +657,7 @@ def _looked_again(f: dict) -> bool:
 
 def sweep(force: bool = False, unchecked: bool = False) -> int:
     """Close low and medium findings not seen for CLOSE_DAYS although their watch looked again; at most once an hour.
-    High ones close only with proof. unchecked: also those nobody looked for (a one-time cleanup the person asked for)."""
+    High ones close only with proof or two clean rechecks (finish). unchecked: also those nobody looked for (a one-time cleanup the person asked for)."""
     global _swept_at
     if not force and time.monotonic() - _swept_at < SWEEP_EVERY and _swept_at:
         return 0
@@ -687,16 +717,17 @@ def sync_system(rows: list[dict]) -> None:
                 fid = finding_id(wid, key)
                 live.add(fid)
                 what = str(b.get("detail") or "")[:4000]
+                severity = "high" if b.get("serious") else "medium"
                 f = store.get(fid)
                 if f is None or f.get("status") == "resolved":
                     store[fid] = {"id": fid, "watch_id": wid, "watch": row["name"], "key": key,
                                   "title": f"{row['name']}: {key}"[:200], "what": what, "evidence": "", "link": "",
-                                  "repo": "", "next_step": "", "severity": "medium", "status": "new",
+                                  "repo": "", "next_step": "", "severity": severity, "status": "new",
                                   "first_seen": b.get("since") or now, "last_seen": now,
                                   "times_seen": (f or {}).get("times_seen", 0) + 1, "run_id": None, "work": None}
                     changed = True
-                elif f.get("what") != what:
-                    f.update(what=what, last_seen=now)
+                elif f.get("what") != what or f.get("severity") != severity:
+                    f.update(what=what, severity=severity, last_seen=now)
                     changed = True
         for fid, f in store.items():
             wid = str(f.get("watch_id", ""))

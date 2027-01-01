@@ -286,7 +286,7 @@ class LinuxSystemWatchesTest(unittest.TestCase):
                 (row,) = system_watches.collect_linux()
             self.assertEqual(row['id'], 'com.anil.neo-feed-watch')
             self.assertTrue(row['loaded'])
-            self.assertEqual(row['kind'], 'check')
+            self.assertEqual(row['kind'], 'job')  # no control helper installed: listed, without buttons that would fail
             self.assertEqual(row['open'], 1)
             self.assertEqual(row['schedule'], 'Every 30 minutes')
 
@@ -301,3 +301,36 @@ class LinuxSystemWatchesTest(unittest.TestCase):
             control.reset_mock()
             system_watches.set_on(row['id'], False)
             control.assert_called_once_with('off', 'feed-watch')
+
+    def test_linux_check_says_when_it_can_not_be_trusted_and_what_is_serious(self):
+        def row(state, entry):
+            with tempfile.TemporaryDirectory() as d:
+                folder = Path(d) / '.neo' / 'db'
+                folder.mkdir(parents=True)
+                if state is not None:
+                    (folder / 'state.json').write_text(json.dumps(state))
+                manifest = Path(d) / 'watches.json'
+                manifest.write_text(json.dumps([{'name': 'db', 'schedule': 'Hourly', **entry}]))
+                with patch.object(system_watches, 'linux_manifest', return_value=manifest), \
+                     patch.object(Path, 'home', return_value=Path(d)), \
+                     patch.object(system_watches, '_systemd_properties', return_value={'ActiveState': 'active'}):
+                    return system_watches.collect_linux()[0]
+        now = system_watches.time.time()
+        held = {'backup_stale': {'posted_at': 1, 'detail': 'x'}, 'slow': {'posted_at': 1, 'detail': 'y'}}
+        fine = row({'last_run_at': now - 60, 'open': held}, {'every': 60, 'serious': ['backup_']})
+        self.assertEqual(fine['blind'], '')
+        self.assertTrue(fine['last_run'])
+        self.assertEqual({b['key']: b['serious'] for b in fine['breaches']}, {'backup_stale': True, 'slow': False})
+        self.assertIn('not run since', row({'last_run_at': now - 4 * 3600}, {'every': 60})['blind'])
+        self.assertIn('never run', row(None, {'every': 60})['blind'])
+        refused = {'unreachable:logs': {'posted_at': 1, 'detail': '403'}}
+        self.assertEqual(row({'last_run_at': now, 'open': refused}, {'every': 60})['blind'], 'It could not read logs')
+
+    def test_last_run_of_a_check_with_only_parts_is_its_oldest_part(self):
+        with tempfile.TemporaryDirectory() as d:
+            for name, at in (('a', 100), ('b', 50)):
+                (Path(d) / name).mkdir()
+                (Path(d) / name / 'state.json').write_text(json.dumps({'last_run_at': at}))
+            self.assertEqual(system_watches._last_run(Path(d)), 50)
+            (Path(d) / 'state.json').write_text(json.dumps({'last_run_at': 200}))
+            self.assertEqual(system_watches._last_run(Path(d)), 200)

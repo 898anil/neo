@@ -94,9 +94,9 @@ function SystemRow({ w, refresh }: { w: SystemWatch; refresh: () => Promise<void
   const act = (what: string) => () => api(`/api/system-watches/${enc(w.id)}/${what}`, { method: "POST", json: {} }).then(refresh);
   return (
     <li className="watch sys">
-      <span className={`lamp ${w.running ? "run" : !on ? "off" : w.last_exit ? "bad" : "good"}`} aria-hidden />
+      <span className={`lamp ${w.running ? "run" : !on ? "off" : w.last_exit || w.blind ? "bad" : "good"}`} aria-hidden />
       <span className="t">{w.name}</span>
-      <span className="s">{w.loaded === false ? "Off" : w.schedule}{w.open ? `, ${w.open} open` : ""}. {w.running ? "Checking now…" : w.last_exit ? "The last check failed." : w.summary || w.about}</span>
+      <span className="s">{w.loaded === false ? "Off" : w.schedule}{w.open ? `, ${w.open} open` : ""}. {w.running ? "Checking now…" : w.last_exit ? "The last check failed." : on && w.blind ? `${w.blind}.` : w.summary || w.about}</span>
       {w.kind === "check" && (
         <span className="row-acts">
           {on && <button type="button" className="btn" disabled={w.running} onClick={act("run")}>Check now</button>}
@@ -277,12 +277,12 @@ export function Watches({ findingId, home }: { findingId?: string; home?: Home }
               return (
                 <li key={w.id} className="watch">
                   <button type="button" onClick={() => setEditing(w)}>
-                    <span className={`lamp ${w.running ? "run" : !w.enabled ? "off" : lr?.status === "failed" ? "bad" : "good"}`} aria-hidden />
+                    <span className={`lamp ${w.running ? "run" : !w.enabled ? "off" : lr?.status === "failed" || w.blind ? "bad" : "good"}`} aria-hidden />
                     <span className="t">{w.name}</span>
                     <span className="when m">{ago(lr?.created_at)}</span>
                     <span className="s">
                       {w.enabled ? `${EVERY[w.every] || `Every ${w.every} minutes`}, ${w.hours === "always" ? "all day" : "work hours"}` : "Off"}
-                      {w.open ? `, ${w.open} open` : ""}. {w.running ? "Checking now…" : lr ? (lr.status === "failed" ? "The last check failed." : lr.watch_summary || "") : "Not checked yet."}
+                      {w.open ? `, ${w.open} open` : ""}. {w.running ? "Checking now…" : lr ? (lr.status === "failed" ? "The last check failed." : w.blind ? `It can't see its data. ${w.blind}` : lr.watch_summary || "") : "Not checked yet."}
                     </span>
                   </button>
                 </li>

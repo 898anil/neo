@@ -1,0 +1,83 @@
+#!/usr/bin/python3 -I
+"""Install the timers for the checks in ~/.neo/<name>/check.py. Run as root after changing the manifest.
+
+/etc/neo/system-watches.json is a list of:
+  name      the folder in ~/.neo
+  calendar  when it runs: a list of systemd OnCalendar times
+  schedule  the same in words, for the Watches page
+  every     the longest normal gap in minutes; the page shows the check red when it has been quiet for twice that
+  serious   keys (by their start) that are worth a message; the others only show on the page
+"""
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+MANIFEST = Path("/etc/neo/system-watches.json")
+UNITS = Path("/etc/systemd/system")
+MARK = "# Written by neo-checks from the manifest: change it there.\n"
+
+
+def units(entry: dict, user: str, home: str, cos_home: str) -> dict[str, str]:
+    name = entry["name"]
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*", name):
+        raise ValueError(f"bad name: {name!r}")
+    times = entry["calendar"]
+    if not times or any(not re.fullmatch(r"[A-Za-z0-9*:,./ -]+", t) for t in times):
+        raise ValueError(f"{name}: bad calendar {times!r}")
+    unit = f"neo-watch-{name}"
+    return {f"{unit}.service": f"""{MARK}[Unit]
+Description=neo check: {name}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User={user}
+Environment=HOME={home}
+Environment=COS_HOME={cos_home}
+Environment=PATH={home}/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/python3 {home}/.neo/{name}/check.py
+TimeoutStartSec=15min
+MemoryMax=1G
+Nice=10
+NoNewPrivileges=yes
+""", f"{unit}.timer": f"""{MARK}[Unit]
+Description=When neo runs the check: {name}
+
+[Timer]
+{chr(10).join(f"OnCalendar={t}" for t in times)}
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"""}
+
+
+def leftovers(keep: set[str]) -> list[str]:
+    """Units this wrote earlier whose check is no longer in the manifest."""
+    return sorted(p.name for p in UNITS.glob("neo-watch-*") if p.name not in keep and p.is_file() and p.read_text().startswith(MARK))
+
+
+def main() -> None:
+    if os.geteuid():
+        sys.exit("Run with sudo")
+    if len(sys.argv) != 4:
+        sys.exit("usage: neo-checks <user> <home> <bot folder>")
+    entries = json.loads(MANIFEST.read_text())
+    files = {name: text for e in entries for name, text in units(e, *sys.argv[1:]).items()}  # all valid before any is written
+    for name, text in files.items():
+        (UNITS / name).write_text(text)
+    old = leftovers(set(files))
+    if timers := [n for n in old if n.endswith(".timer")]:
+        subprocess.run(["systemctl", "disable", "-q", "--now", *timers], check=True)
+    for name in old:
+        (UNITS / name).unlink()
+    subprocess.run(["systemctl", "daemon-reload"], check=True)
+    subprocess.run(["systemctl", "enable", "-q", "--now", *(n for n in files if n.endswith(".timer"))], check=True)
+
+
+if __name__ == "__main__":
+    main()

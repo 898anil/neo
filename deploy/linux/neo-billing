@@ -1,0 +1,65 @@
+#!/usr/bin/python3 -I
+"""neo-billing: read-only totals from the cloud billing export.
+
+  neo-billing 14 day                         cost per day, the last 14 days
+  neo-billing 14 day,service                 per day and service (also: project, sku, region)
+  neo-billing 7 day,sku service="Cloud SQL"  only one service
+
+It takes no SQL: the login it runs with can do far more than read billing, so nothing but these totals can be asked for.
+/etc/neo/billing.json, written by root: {"project": "<project the query runs in>", "table": "<project.dataset.table>"}
+"""
+import json
+import subprocess
+import sys
+
+CONFIG = "/etc/neo/billing.json"
+MAX_BYTES = 20_000_000_000  # one query reads at most this much
+MAX_ROWS = 2000
+MAX_DAYS = 90
+FIELDS = {"day": "CAST(DATE(usage_start_time) AS STRING)", "service": "service.description", "project": "project.id",
+          "sku": "sku.description", "region": "location.region"}
+
+
+def query(args: list[str], table: str) -> tuple[str, list[str]]:
+    """(SQL made only of the fixed pieces above, the filter values as query parameters). ValueError on anything else."""
+    if len(args) < 2 or not args[0].isascii() or not args[0].isdigit() or not 1 <= int(args[0]) <= MAX_DAYS:
+        raise ValueError(f"give the days (1 to {MAX_DAYS}) and what to group by")
+    days, by = int(args[0]), args[1].split(",")
+    filters = [a.partition("=") for a in args[2:]]
+    for name in [*by, *(f[0] for f in filters)]:
+        if name not in FIELDS:
+            raise ValueError(f"unknown field {name!r}: use {', '.join(FIELDS)}")
+    if any(not sep for _, sep, _ in filters):
+        raise ValueError("a filter looks like service=NAME")
+    chosen = ", ".join(f"{FIELDS[n]} AS {n}_" for n in by)
+    where = "".join(f" AND {FIELDS[name]} = @p{i}" for i, (name, _, _) in enumerate(filters))
+    order = "day_ DESC, gross DESC" if "day" in by else "gross DESC"
+    sql = (f"SELECT {chosen}, ROUND(SUM(cost), 2) AS gross, "
+           "ROUND(SUM(cost) + SUM(IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) c), 0)), 2) AS after_credits "
+           f"FROM `{table}` WHERE DATE(_PARTITIONTIME) >= DATE_SUB(CURRENT_DATE(), INTERVAL {days + 1} DAY) "
+           f"AND DATE(usage_start_time) >= DATE_SUB(CURRENT_DATE(), INTERVAL {days} DAY){where} "
+           f"GROUP BY {', '.join(f'{n}_' for n in by)} ORDER BY {order}")
+    return sql, [f"--parameter=p{i}:STRING:{value}" for i, (_, _, value) in enumerate(filters)]
+
+
+def main(args: list[str]) -> int:
+    with open(CONFIG) as f:
+        config = json.load(f)
+    try:
+        sql, values = query(args, config["table"])
+    except ValueError as exc:
+        print(f"{exc}\n\n{__doc__}", file=sys.stderr)
+        return 2
+    done = subprocess.run(["bq", f"--project_id={config['project']}", "--format=csv", "query", "--use_legacy_sql=false",
+                           f"--max_rows={MAX_ROWS}", f"--maximum_bytes_billed={MAX_BYTES}", *values],
+                          input=sql, capture_output=True, text=True, timeout=120)
+    print(done.stdout, end="")
+    if done.stdout.count("\n") > MAX_ROWS:
+        print(f"Only the first {MAX_ROWS} rows: ask for fewer days or fields.", file=sys.stderr)
+    if done.returncode:
+        print(done.stderr.strip()[-1000:], file=sys.stderr)
+    return done.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

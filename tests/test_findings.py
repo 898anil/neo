@@ -139,6 +139,63 @@ class FindingsTest(WatchTestCase):
         self.assertEqual(watches.to_recheck(watches._known(W["id"])), [])  # each had its turn
         self.assertIn("closed as fixed", brief._findings_summary())
 
+    def recheck(self, key, state):
+        self.check(rechecked=[{"key": key, "state": state, "proof": "Read 7 days"}])
+        return self.status(key)
+
+    def test_a_serious_one_closes_after_two_clean_rechecks_a_week_apart(self):
+        self.check(found("a", "high"))
+        self.age("a", 20)
+        self.assertEqual(self.recheck("a", "not_seen"), "new")  # one is not enough
+        self.age("a", 20, rechecked_at=ago(6), clean_at=ago(6))
+        self.assertEqual(self.recheck("a", "not_seen"), "new")  # not its turn yet
+        self.age("a", 20, rechecked_at=ago(8), clean_at=ago(8))
+        self.assertEqual(self.recheck("a", "unknown"), "new")  # it could not look
+        self.age("a", 20, rechecked_at=ago(8))
+        self.assertEqual(self.recheck("a", "not_seen"), "resolved")
+        self.assertIn("Two clean checks at least 7 days apart", self.get("a")["closed_why"])
+
+    def test_a_clean_recheck_from_before_this_rule_counts_as_the_first(self):
+        self.check(found("a", "high"))
+        self.age("a", 20, looked_at=ago(8), rechecked_at=ago(8))
+        self.assertEqual(self.recheck("a", "not_seen"), "resolved")
+
+    def test_seeing_it_again_starts_the_count_over(self):
+        for again in (lambda: self.check(found("a", "high")), lambda: self.recheck("a", "still")):
+            self.check(found("a", "high"))
+            self.age("a", 20, rechecked_at=ago(8), looked_at=ago(8), clean_at=ago(8))
+            again()
+            self.assertNotIn("clean_at", self.get("a"))
+            self.age("a", 7.5, rechecked_at=ago(7.2), looked_at=ago(8))
+            self.assertEqual(self.recheck("a", "not_seen"), "new")
+            watches._write("findings.json", {})
+
+    # --- blind
+
+    def blind_check(self, blind):
+        run = Run.create("claude", "x", str(self.home / "work"), "readonly", extra={"kind": "watch", "watch_id": W["id"]})
+        answer = {"summary": "s", "findings": [], "blind": blind}
+        (run.dir / "raw.jsonl").write_text(json.dumps({"type": "result", "structured_output": answer}) + "\n")
+        watches.finish(W, run, run.meta()["created_at"])
+        return run.meta()["watch_blind"], watches.get(W["id"])
+
+    def test_a_check_that_could_not_see_says_so_and_the_next_covers_its_time(self):
+        watches._update(W["id"], last_ok_at="2026-01-01T00:00:00")
+        said, watch = self.blind_check("Billing was refused")
+        self.assertEqual((said, watch["blind"], watch["last_ok_at"]), ("Billing was refused", "Billing was refused", "2026-01-01T00:00:00"))
+        said, watch = self.blind_check("")
+        self.assertEqual((said, watch["blind"]), ("", ""))
+        self.assertGreater(watch["last_ok_at"], "2026-01-01T00:00:00")
+
+    def test_extra_tools_only_for_the_owners_watches(self):
+        tools = lambda w: watches.cli_args(w)[0][1]
+        self.assertNotIn("neo-billing", tools(None))
+        self.assertIn("Bash(neo-billing:*)", tools({**W, "tools": ["billing", "anything"]}))
+        self.assertNotIn("anything", tools({**W, "tools": ["billing", "anything"]}))
+        self.assertNotIn("neo-billing", tools({**W, "owner": "U0OTHER", "tools": ["billing"]}))
+        saved = watches.save({"name": "Mine", "instructions": "x", "tools": ["billing"]})
+        self.assertNotIn("tools", saved)
+
     # --- coming back
 
     def test_a_closed_one_that_is_back_is_news(self):
@@ -239,6 +296,26 @@ class FindingsTest(WatchTestCase):
         self.assertEqual(len(said), 1)
         self.assertNotIn("T medium", said[0])
         self.assertEqual(len(asyncio.run(posted({**W, "owner": "UOTHER"}, mid))), 1)
+
+    def test_a_watch_that_goes_blind_says_so_once(self):
+        import app
+
+        async def posted(paused=False):
+            with patch.object(app, "post_markdown", new=AsyncMock()) as post, patch.object(app, "NOTIFY_USER", "UOWNER"), \
+                 patch.object(app.pause, "is_paused", return_value=paused), patch.object(app.chief, "finding_loops"):
+                notify = app.watch_checked(None, asyncio.get_running_loop())
+                await asyncio.to_thread(notify, W, {"status": "done", "id": "r", "watch_blind": "Billing was refused"}, [])
+                await asyncio.sleep(0.05)
+                return [c.args[3] for c in post.call_args_list]
+        self.blind_check("Billing was refused")
+        self.assertEqual(asyncio.run(posted(paused=True)), [])  # not said, so not counted as said
+        (said,) = asyncio.run(posted())
+        self.assertIn("can't see its data, so it can't warn you: Billing was refused", said)
+        self.blind_check("Billing was refused")
+        self.assertEqual(asyncio.run(posted()), [])
+        self.blind_check("")  # it can see again
+        self.blind_check("Billing was refused")
+        self.assertEqual(len(asyncio.run(posted())), 1)
 
 
 if __name__ == "__main__":

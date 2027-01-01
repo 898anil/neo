@@ -154,3 +154,18 @@ it("keeps what neo is following in one shut line", async () => {
   expect(list.closest("details")).not.toHaveAttribute("open");
   expect(within(list).getByRole("link", { hidden: true })).toHaveAttribute("href", "#/item/loop%3Ab");
 });
+
+it("is red and says why when a watch or a check can't see", async () => {
+  const sys = { id: "s1", name: "Backups", kind: "job", loaded: true, schedule: "Every hour", about: "Backups are fresh" };
+  vi.mocked(globalThis.fetch).mockImplementation(() => reply({ ...data, watches: [{ ...data.watches[0], blind: "Billing was refused" }],
+    system: [{ ...sys, blind: "It has not run since Dec 17" }, { ...sys, id: "s2", name: "Releases" }] }));
+  render(<Watches />);
+  const lamp = async (name: string) => (await screen.findByText(name, { selector: ".wlist .t" })).closest("li")!;
+  const sentry = await lamp("Sentry");
+  expect(sentry).toHaveTextContent("It can't see its data. Billing was refused");
+  expect(sentry.querySelector(".lamp")).toHaveClass("bad");
+  const backups = await lamp("Backups");
+  expect(backups).toHaveTextContent("It has not run since Dec 17.");
+  expect(backups.querySelector(".lamp")).toHaveClass("bad");
+  expect((await lamp("Releases")).querySelector(".lamp")).toHaveClass("good");
+});
