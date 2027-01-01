@@ -404,7 +404,7 @@ Dash  ─┼─▶ app.py (Socket Mode) ─▶ cos/ ──┤
 | `cos/server.py`, `cos/static/index.html` | The dashboard. `python -m cos` is also a CLI. |
 | `cos/zeroshot.py` | A change written by one agent and accepted by independent reviewers ([zeroshot](https://zeroshot.sh)) before neo opens the PR |
 | `prompts/slack-agent.md`, `prompts/brief.md` | Every agent's standing instructions; the brief's instructions |
-| `deploy/` | Installers (`install.sh` for macOS/launchd, `install-linux.sh` for systemd), `switch.sh` to move between machines, `linux/` helpers (`neo-run`, `neo-account`, `neo-ask`, sudoers), `linux/guard/` (memory limits, health checks and freeze recovery for a shared server) |
+| `deploy/` | Installers (`install.sh` for macOS/launchd, `install-linux.sh` for systemd), `linux/` helpers (`neo-run`, `neo-account`, `neo-ask`, sudoers), `linux/guard/` (memory limits, health checks and freeze recovery for a shared server) |
 
 ### Rules the code relies on (read these before changing anything)
 
@@ -456,7 +456,7 @@ sudo deploy/install-linux.sh --start   # install and (re)start
 ```
 
 **Only one copy of the bot can run at a time.** Slack splits Socket Mode events across every
-connected copy, so stop the old one first. `deploy/switch.sh` moves neo between machines.
+connected copy, so stop the old one first.
 
 ### Dashboard access
 

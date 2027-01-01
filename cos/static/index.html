@@ -1853,7 +1853,7 @@ async function tabLoop(kind, first) {
       api(`/api/findings/${enc(id)}`).then(findingSheet).catch((err) => toast(err.message));
     }
   } catch (err) {
-    if (first && !overview) paint(h("div", { class: "wrap" }, h("header", { class: "hero" }, h("h1", { class: "calm" }, "Can't reach the Mac mini"), h("p", { class: "sub" }, err.message))), "error");
+    if (first && !overview) paint(h("div", { class: "wrap" }, h("header", { class: "hero" }, h("h1", { class: "calm" }, "Can't reach neo"), h("p", { class: "sub" }, err.message))), "error");
     const live = document.getElementById("live"); if (live) live.classList.add("stale");
   }
   schedule(() => tabLoop(kind, false), 3000);

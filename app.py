@@ -49,7 +49,7 @@ from cos import brief as morning, fleet, pause, settings, watches  # noqa: E402
 from cos.alerts import AlertGate  # noqa: E402
 from cos import owner_forward  # noqa: E402
 from cos import accounts, autonomy, broker, code_mirror, control, dashlink, home_tab, inbox, intent, learn, logins, notify_judge, onboarding, people, pulse, robot_avatar, task_notices, tokens, voice  # noqa: E402
-from cos.config import OWNER_MESSAGE_MARK, THREAD_CONTEXT_HEAD, agent_brief, default_engine, exit_with_parent, owner_name, workdir  # noqa: E402
+from cos.config import OWNER_MESSAGE_MARK, THREAD_CONTEXT_HEAD, agent_brief, default_engine, owner_name, workdir  # noqa: E402
 from cos.herdr import Herdr, HerdrError  # noqa: E402
 from cos.interactive import InteractiveRun  # noqa: E402
 from cos.memory import resume_args  # noqa: E402
@@ -1271,7 +1271,7 @@ async def follow_agent(entry: dict, channel: str, thread_ts: str, action: str) -
 
 async def brief_scheduler(client) -> None:
     """Write the morning brief once a day at BRIEF_AT and post it where notifications go.
-    If the Mac mini was asleep or restarting at that minute, it catches up the same day."""
+    If the machine was asleep or restarting at that minute, it catches up the same day."""
     if BRIEF_AT == "off" or not (NOTIFY_CHANNEL or NOTIFY_USER):
         return
     try:
@@ -3375,7 +3375,6 @@ def _start_dashboard() -> None:
 
 async def main() -> None:
     global BOT_USER_ID, TEAM_ID
-    exit_with_parent()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     faulthandler.register(signal.SIGUSR1, all_threads=True)  # `kill -USR1 <pid>`: every thread's stack to stderr
     if MODE not in MODES:
