@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install or update neo on this Mac (meant for the always-on Mac mini).
+# Install or update neo on this Mac (best on one that is always on).
 #
 #   deploy/install.sh
 #

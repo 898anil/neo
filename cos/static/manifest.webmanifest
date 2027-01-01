@@ -1,7 +1,7 @@
 {
   "name": "neo agents",
   "short_name": "neo",
-  "description": "Your coding agents on the Mac mini: what needs you, what's running, and every step they took.",
+  "description": "Your coding agents: what needs you, what's running, and every step they took.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

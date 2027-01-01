@@ -307,7 +307,7 @@ def page_links(text: str, dashboard_url: Optional[str], run_id: str) -> str:
 
 
 def slack_markdown(text: str) -> str:
-    """Agent Markdown, made readable in Slack: local file links (useless off the Mac mini)
+    """Agent Markdown, made readable in Slack: local file links (useless off the machine neo runs on)
     become `path:line` in code format."""
     from cos.config import workdir
 
