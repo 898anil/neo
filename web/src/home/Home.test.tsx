@@ -36,12 +36,12 @@ it("waits five seconds before doing anything by default", () => {
 
 it("shows the verdict and one row per ask with its number key", () => {
   setup();
-  expect(screen.getByText("2 things need you.")).toBeInTheDocument();
+  expect(screen.getByText("2 things need you")).toBeInTheDocument();
   const asks = screen.getAllByRole("option");
   expect(asks).toHaveLength(2);
   expect(within(asks[0]).getByRole("button", { name: /Move marker/ })).toHaveTextContent("1");
   expect(within(asks[1]).getByRole("button", { name: /Open/ })).toHaveTextContent("2");
-  expect(screen.getByText("grading run 4 of 6")).toBeInTheDocument();
+  expect(screen.queryByText(/grading run|Nightly agents/)).toBeNull(); // it runs: nothing for you to do
 });
 
 it("runs the recommendation after the undo window", async () => {
@@ -76,7 +76,7 @@ it("Close removes the row before the server answers", async () => {
   const { finishClose } = setup();
   fireEvent.click(within(screen.getAllByRole("option")[1]).getByRole("button", { name: "Close" }));
   expect(screen.getAllByRole("option")).toHaveLength(1);
-  expect(screen.getByText("1 thing needs you.")).toBeInTheDocument();
+  expect(screen.getByText("1 thing needs you")).toBeInTheDocument();
   finishClose();
 });
 
@@ -110,15 +110,21 @@ it("Enter on a focused button presses that button, not open", () => {
   expect(location.hash).toBe("");
 });
 
-it("lists what stopped before finishing, and closes it", async () => {
+it("asks about what stopped before finishing, opens it, and closes it", () => {
   const { calls } = setup();
   rerenderHome({ ...data, decide: [], unfinished: [row({ key: "agent:u", href: "#/agent/neo/w9%3Ap1", title: "Migrate the table", line: "half the rows moved", result: "partial" })] });
-  const section = screen.getByRole("region", { name: "Stopped before finishing" });
-  expect(within(section).getByRole("link", { name: "Migrate the table" })).toHaveAttribute("href", "#/agent/neo/w9%3Ap1/u");
-  expect(screen.getByText("1 stopped before finishing.")).toBeInTheDocument();
-  fireEvent.click(within(section).getByRole("button", { name: "Close Migrate the table" }));
-  expect(screen.queryByRole("region", { name: "Stopped before finishing" })).toBeNull();
+  expect(screen.getByRole("option")).toHaveTextContent("Stopped early: half the rows moved");
+  fireEvent.keyDown(window, { key: "1" });
+  expect(location.hash).toBe("#/agent/neo/w9%3Ap1/u");
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(screen.getByText("All clear")).toBeInTheDocument();
   expect(calls).toContain("/api/home/close");
+});
+
+it("the first three are cards and the rest are lines", () => {
+  setup();
+  rerenderHome({ ...data, decide: [1, 2, 3, 4, 5].map((i) => row({ key: `run:${i}`, title: `Ask ${i}` })) });
+  expect(screen.getAllByRole("option").map((o) => o.classList.contains("card"))).toEqual([true, true, true, false, false]);
 });
 
 it("Remind me later takes the row away at once and sends the time picked", async () => {
@@ -152,17 +158,18 @@ it("L opens the menu, Escape shuts it, and Undo keeps the row", () => {
   expect(calls).not.toContain("/api/home/later");
 });
 
-it("shows a PR that waits for you, one row for alerts that came back, and what can be closed", () => {
+it("draws how far a PR that waits for you is, and shows nothing that does not need you", () => {
   setup();
   const opened = vi.spyOn(window, "open").mockReturnValue(null);
-  const task = { id: "r9", title: "Fix it", bucket: "done" as const, word: "PR to review", line: "", at: NOW, live: false };
+  const task = { id: "r9", title: "Fix it", bucket: "done" as const, word: "PR to review", line: "", at: NOW, live: false,
+    prs: [{ url: "https://x.invalid/7", number: 7, repo: "shop-api", state: "OPEN" as const, ci: "SUCCESS" }] };
   rerenderHome({ ...data, decide: [], closable: 41, later: 2, reviews: [row({ key: "run:r9", title: "Fix it", question: "PR to review", pr_href: "https://x.invalid/7", task })],
     regressed: [1, 2, 3].map((i) => row({ key: `loop:${i}`, kind: "loop", title: `Alert ${i}`, href: "#/x" })) });
+  const track = screen.getByRole("list", { name: "How far it is" });
+  expect(within(track).getAllByRole("listitem").map((l) => `${l.textContent} ${l.className}`)).toEqual(["PR ok", "Checks ok", "Merge you", "Live todo"]);
   fireEvent.keyDown(window, { key: "1" });
   expect(opened).toHaveBeenCalledWith("https://x.invalid/7", "_blank", "noreferrer");
-  expect(screen.getByText("3 alerts came back")).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "41 finished tasks are safe to close" })).toHaveAttribute("href", "#/sessions/close");
-  expect(screen.getByText("2 put off for later")).toBeInTheDocument();
+  expect(screen.queryByText(/came back|safe to close|put off|Alert 1/)).toBeNull();
 });
 
 it("closing a finished task from Home gives the time to undo", async () => {

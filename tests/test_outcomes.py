@@ -263,6 +263,19 @@ class DeployedTest(unittest.TestCase):
             self.assertEqual(outcomes.fetch([PR.format("shop", 1)]), {})
 
 
+class ShownTest(unittest.TestCase):
+    def test_the_page_learns_what_holds_a_pr_up_and_whether_it_deploys(self):
+        url = PR.format("design", 7)
+        pr = {"url": url, "state": "OPEN", "ci": "SUCCESS", "draft": True, "review": "CHANGES_REQUESTED"}
+        with patch.dict(os.environ, {"NEO_NO_DEPLOY_REPOS": ""}):
+            row = outcomes.shown([pr])[0]
+            self.assertEqual((row["draft"], row["review"], row["deploy"]), (True, "CHANGES_REQUESTED", None))
+            self.assertEqual(outcomes.shown([{"url": url, "state": "OPEN", "docs": True}])[0]["deploy"], "none")
+            self.assertEqual(outcomes.shown([{"url": url, "state": "MERGED", "deploy": "live"}])[0]["deploy"], "live")
+        with patch.dict(os.environ, {"NEO_NO_DEPLOY_REPOS": "design"}):
+            self.assertEqual(outcomes.shown([pr])[0]["deploy"], "none")
+
+
 class RemindersTest(OutcomesBase):
     def test_off_the_page_until_its_time_then_first(self):
         rows = [{"key": "run:a", "at": self.now - 50}, {"key": "run:b", "at": self.now - 50}]

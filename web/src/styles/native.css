@@ -2,7 +2,7 @@
    scrolls on its own, chrome is not selectable, and controls answer the press at once. */
 html, body { overflow: hidden; overscroll-behavior: none; }
 body { -webkit-tap-highlight-color: transparent; text-rendering: optimizeLegibility; }
-.main, .glance, .convo, .plist, .doc, .item-main, .item-side, .session .side, .facts, [cmdk-list] {
+.main, .home, .convo, .plist, .doc, .item-main, .item-side, .session .side, .facts, [cmdk-list] {
   overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--faint) 55%, transparent) transparent;
@@ -11,14 +11,14 @@ body { -webkit-tap-highlight-color: transparent; text-rendering: optimizeLegibil
 .convo { scrollbar-gutter: stable; }
 
 /* Chrome and controls are not text; content is. */
-.titlebar, .statusbar, .btn, .ask, .run, .pi, .plist-h, .rail, .facts span, .now h2, .toast, .toolline, [cmdk-item], [cmdk-group-heading], kbd { user-select: none; -webkit-user-select: none; }
+.titlebar, .statusbar, .btn, .ask, .pi, .plist-h, .facts span, .toast, .toolline, [cmdk-item], [cmdk-group-heading], kbd { user-select: none; -webkit-user-select: none; }
 .ln .tx, .toolbody, .lede, .fix .act, .risk, .verdict, .ask .why { user-select: text; -webkit-user-select: text; }
 
 /* Native controls use the arrow; links in content keep the hand. */
-.btn, .ask .what-why, .run, .pi, .toolline, .gofield, [cmdk-item], .crumb { cursor: default; }
+.btn, .ask .what-why, .pi, .toolline, .gofield, [cmdk-item], .crumb { cursor: default; }
 .btn:active:not(:disabled) { background: color-mix(in srgb, var(--ink) 8%, var(--pane)); }
 .btn.pri:active:not(:disabled) { background: color-mix(in srgb, var(--pri-bg) 82%, var(--pane)); }
-.run:active, .pi:active { background: var(--sel); }
+.pi:active { background: var(--sel); }
 
 /* Long conversations: the browser skips layout and paint for lines out of view. */
 .ln { content-visibility: auto; contain-intrinsic-size: auto 22px; }

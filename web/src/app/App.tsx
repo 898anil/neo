@@ -55,7 +55,7 @@ export function App() {
   } else if (route.name === "memory") {
     body = <Memory />;
   } else if (route.name === "watches") {
-    body = <Watches findingId={route.finding} />;
+    body = <Watches findingId={route.finding} home={home} />;
   } else if (route.name === "prs") {
     const v = overview.data?.viewer;
     body = <Work engine={overview.data?.default_engine} mayMerge={!v || !v.role || v.role === "full"} />;

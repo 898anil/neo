@@ -1,12 +1,12 @@
 import { expect, test } from "@playwright/test";
-import { stubApi } from "./fixtures";
+import { home, stubApi } from "./fixtures";
 
 test("home shows the verdict and the asks", async ({ page }) => {
   await stubApi(page, []);
   await page.goto("./#/");
-  await expect(page.getByText("2 things need you.")).toBeVisible();
+  await expect(page.getByText("2 things need you")).toBeVisible();
   await expect(page.getByRole("option")).toHaveCount(2);
-  await expect(page.getByText("grading run 4 of 6")).toBeVisible();
+  await expect(page.getByText("grading run 4 of 6")).toHaveCount(0);
 });
 
 test("a number key waits for Undo and sends nothing when undone", async ({ page }) => {
@@ -351,3 +351,40 @@ test("Sessions groups tasks by what they ask of you", async ({ page }) => {
   await page.getByRole("button", { name: "Latest status of Pages private by default" }).click();
   await expect(page.getByRole("list", { name: "Pull requests" })).toContainText("shop #10 live");
 });
+
+for (const [width, scheme] of [[1440, "dark"], [1440, "light"], [390, "dark"]] as const) {
+  test(`Home shows only what needs you at ${width}px, ${scheme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: scheme });
+    await page.setViewportSize({ width, height: 844 });
+    await stubApi(page, []);
+    const at = home.now - 900;
+    const pr = (over: object) => ({ url: "https://example.invalid/pull/7", number: 7, repo: "shop-api", state: "OPEN", ...over });
+    const review = (id: string, title: string, question: string, over: object) => ({ key: `run:${id}`, kind: "run", title, question, href: `#/run/${id}`, at, pr_href: "https://example.invalid/pull/7",
+      task: { id, title, bucket: "done", word: question, line: "", at, live: false, prs: [pr(over)] } });
+    const full = { ...home, unfinished: [{ key: "run:u", kind: "run", title: "Migrate the orders table", href: "#/run/u", at, line: "half the rows moved", result: "partial" }],
+      reviews: [review("p1", "HubSpot search fix", "PR to review", { ci: "SUCCESS" }), review("p2", "Retry calendar sync when the provider times out", "CI failing", { ci: "FAILURE" })] };
+    const serve = (body: object) => page.route("**/api/home?*", (r) => r.fulfill({ contentType: "application/json", body: JSON.stringify(body) }));
+    const shot = async (name: string) => { if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/home-${name}-${width}-${scheme}.png`, fullPage: true }); };
+    await serve({ ...full, decide: home.decide.slice(0, 1), unfinished: [] });
+    await page.goto("./#/");
+    await expect(page.getByRole("option")).toHaveCount(3);
+    await expect(page.locator(".track").first().locator("li")).toHaveCount(4);
+    await expect(page.getByText(/QueueStale|Nightly agents|safe to close|put off/)).toHaveCount(0);
+    await shot("three");
+    await serve(full);
+    await page.reload();
+    await expect(page.getByRole("option")).toHaveCount(5);
+    await shot("five");
+    if (width > 720) await page.setViewportSize({ width: 1024, height: 844 }); // the menu of the first card stays on the page
+    await page.getByRole("button", { name: /^Remind me later/ }).first().click();
+    for (const item of await page.getByRole("menuitem").all()) await expect(item).toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("Escape");
+    await page.setViewportSize({ width, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth)).toBe(false);
+    await serve({ ...home, decide: [] });
+    await page.reload();
+    await expect(page.getByText("All clear")).toBeVisible();
+    await expect(page.getByRole("option")).toHaveCount(0);
+    await shot("clear");
+  });
+}

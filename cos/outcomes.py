@@ -219,10 +219,14 @@ def contains(repo: str, sha: str, newer: str) -> Optional[bool]:
     return status in ("ahead", "identical") if status in ("ahead", "identical", "behind", "diverged") else None
 
 
+def _never_deploys(pr: dict) -> bool:
+    return bool(pr.get("docs")) or _repo(pr["url"]) in _repos("NEO_NO_DEPLOY_REPOS")
+
+
 def deployed(url: str, pr: dict, prod: dict, contains: Callable = contains) -> str:
     """live | none (nothing to deploy) | waiting (production runs an older commit) | unknown (no proof either way)"""
     repo = _repo(url)
-    if pr.get("docs") or repo in _repos("NEO_NO_DEPLOY_REPOS"):
+    if _never_deploys({**pr, "url": url}):
         return "none"
     if repo in _repos("NEO_ON_MERGE_REPOS"):
         return "live" if pr.get("prod_files") else "none"
@@ -426,4 +430,5 @@ def place(bucket: str, found: Optional[dict]) -> tuple[str, str]:
 def shown(prs: list[dict]) -> list[dict]:
     """What the page needs of each PR, newest first."""
     return [{"url": p["url"], "number": int(p["url"].rsplit("/", 1)[1]), "repo": p["url"].split("/")[4], "state": p["state"],
-             "ci": p.get("ci"), "deploy": p.get("deploy")} for p in reversed(prs)]
+             "ci": p.get("ci"), "deploy": p.get("deploy") or ("none" if _never_deploys(p) else None),
+             **({"draft": True} if p.get("draft") else {}), **({"review": p["review"]} if p.get("review") else {})} for p in reversed(prs)]

@@ -1,21 +1,19 @@
-import type { Home, HomeRow, TaskRow } from "../api/types";
+import type { Home, HomeRow, TaskPr, TaskRow } from "../api/types";
 
 export type Severity = "err" | "warn";
 export type Put = { key: string; at: number };
+export type Step = { name: string; state: "ok" | "now" | "you" | "bad" | "todo" };
 export type Ask = {
   key: string; puts: Put[]; // what Later puts off: the row and those folded into it
+  kind: "pr" | "question" | "failed" | "stopped";
   severity: Severity; headline: string; why: string; href: string;
-  primary: { label: string; kind: "do" | "open" | "pr" }; pr?: string; task?: TaskRow; reminded: boolean;
+  primary: { label: string; kind: "do" | "open" | "pr" }; pr?: string; steps?: Step[]; task?: TaskRow; session?: boolean; // session: open the work itself, there is no question to read
+  reminded: boolean;
   secondary: { label: string; kind: "close" };
 };
-export type Line = { key: string; glyph: "back" | "run" | "wait"; title: string; live: string; elapsed: string; href: string; group?: Line[] };
-export type Stopped = { key: string; puts: Put[]; title: string; line: string; href: string; failed: boolean; elapsed: string };
-export type Glance = {
-  verdict: string; rest: string; since: string; asks: Ask[]; happening: Line[]; moreHappening: number; stopped: Stopped[];
-  handled: { total: number; alerts: number; verified: number; answered: number }; overdue: number; later: number; closable: number;
-};
+export type Glance = { verdict: string; asks: Ask[] };
+export type FollowUp = { key: string; title: string; line: string; elapsed: string; href: string };
 
-const HAPPENING_SHOWN = 6;
 const DAY = 86400;
 
 // `most`: how long it may be. A row that cuts at its own edge can take a long one.
@@ -47,6 +45,7 @@ function toAsk(r: HomeRow): Ask {
   const doIt = (r.do_it || card.do_it || "").trim();
   return {
     key: r.key,
+    kind: failed && r.attention !== "approve" ? "failed" : "question",
     severity: failed ? "err" : "warn",
     headline: card.headline?.trim() || cleanTitle(r.title),
     why: firstLine(card.recommend) || firstLine(r.question) || firstLine(card.needs_you) || firstLine(r.line),
@@ -58,69 +57,59 @@ function toAsk(r: HomeRow): Ask {
   };
 }
 
+const broken = (p: TaskPr) => p.ci === "FAILURE" || p.ci === "ERROR";
+
+// The pull request a task's card is about: of several open ones, the one that holds it up (as cos/outcomes.py place).
+export function mainPr(prs: TaskPr[] = []): TaskPr | undefined {
+  const open = prs.filter((p) => p.state === "OPEN");
+  return open.find(broken) || open.find((p) => p.review === "CHANGES_REQUESTED") || open.find((p) => !p.draft) || open[0] || prs.find((p) => p.state === "MERGED");
+}
+
+// How far it is. Its checks are left out when nothing is known of them, and Live when there is nothing to deploy.
+export function prSteps(pr?: TaskPr): Step[] | undefined {
+  if (!pr) return undefined;
+  const merged = pr.state === "MERGED";
+  const running = pr.ci === "PENDING" || pr.ci === "EXPECTED";
+  const changes = pr.review === "CHANGES_REQUESTED";
+  const held = broken(pr) || running || changes || !!pr.draft;
+  const steps: Step[] = [pr.draft && !merged ? { name: "Draft", state: "you" } : { name: "PR", state: "ok" }];
+  if (pr.ci) steps.push(merged || pr.ci === "SUCCESS" ? { name: "Checks", state: "ok" } : broken(pr) ? { name: "Checks failed", state: "bad" } : { name: "Checks running", state: "now" });
+  if (changes && !merged) steps.push({ name: "Changes asked", state: "you" });
+  steps.push({ name: merged ? "Merged" : "Merge", state: merged ? "ok" : held ? "todo" : "you" });
+  if (pr.deploy !== "none") steps.push({ name: "Live", state: pr.deploy === "live" ? "ok" : "todo" });
+  return steps;
+}
+
 // A task Sessions has under "Needs you": its pull request waits for you, or an older question.
 function toReview(r: HomeRow): Ask {
-  return { ...toAsk(r), severity: r.question === "CI failing" || r.question === "Failed" ? "err" : "warn", why: r.pr_href ? r.question || "" : firstLine(r.line) || r.question || "", task: r.task,
-    ...(r.pr_href ? { primary: { label: "Open PR", kind: "pr" as const }, pr: r.pr_href } : {}) };
+  const failed = r.question === "CI failing" || r.question === "Failed";
+  const pr = r.pr_href ? mainPr(r.task?.prs) : undefined;
+  return { ...toAsk(r), kind: r.pr_href ? "pr" : failed ? "failed" : r.question === "Stopped early" ? "stopped" : "question", severity: failed ? "err" : "warn", why: r.pr_href ? r.question || "" : firstLine(r.line) || r.question || "", task: r.task,
+    ...(r.pr_href ? { primary: { label: "Open PR", kind: "pr" as const }, pr: pr?.url || r.pr_href, steps: prSteps(pr) } : {}) };
 }
 
-function toLine(r: HomeRow, glyph: Line["glyph"], now: number): Line {
-  return {
-    key: r.key, glyph, title: cleanTitle(r.title), href: r.href,
-    live: firstLine(r.line) || firstLine(r.last_text),
-    elapsed: elapsed(Math.max(0, now - (r.opened || r.at || now))),
-  };
+// It stopped before finishing and asked nothing: someone has to go on with it or close it.
+function toStopped(r: HomeRow): Ask {
+  const failed = r.result === "failed";
+  const line = firstLine(r.line) || firstLine(r.last_text);
+  return { ...toAsk(r), kind: failed ? "failed" : "stopped", severity: failed ? "err" : "warn", primary: { label: "Open", kind: "open" }, session: true,
+    why: `${failed ? "Failed" : "Stopped early"}${line ? `: ${line}` : ""}` };
 }
 
-function ageOf(r: HomeRow, now: number): number {
-  return typeof r.age === "number" ? r.age : now - (r.at || now);
-}
-
-export function deriveGlance(home: Home, now: number): Glance {
-  const asks = [...home.decide.filter((r) => !isStalled(r)).map(toAsk), ...(home.reviews || []).map(toReview)];
+// Home shows what needs you and nothing else: what runs is in Sessions, what neo follows up is in Watches.
+export function deriveGlance(home: Home): Glance {
+  const asks = [...home.decide.filter((r) => !isStalled(r)).map(toAsk), ...(home.unfinished || []).map(toStopped), ...(home.reviews || []).map(toReview)];
   asks.sort((x, y) => Number(y.reminded) - Number(x.reminded)); // you asked for those now
   const n = asks.length;
-  const waitingOn = home.others[0];
-  const stopped = (home.unfinished || []).map((r) => ({
-    key: r.key, puts: [{ key: r.key, at: r.at || 0 }], title: r.card?.headline?.trim() || cleanTitle(r.title), line: firstLine(r.line) || firstLine(r.last_text), href: r.href,
-    failed: r.result === "failed", elapsed: elapsed(Math.max(0, now - (r.at || now))),
-  }));
+  return { verdict: n === 0 ? "All clear" : `${n} ${n === 1 ? "thing needs" : "things need"} you`, asks };
+}
 
-  // The same few alerts coming back filled the page: they are one row that opens.
-  const back = [...home.regressed].sort((x, y) => y.at - x.at).map((r) => toLine(r, "back", now));
-  const lines = [
-    ...home.in_flight.filter((r) => r.needs === "working" || r.attention === "working").map((r) => toLine(r, "run", now)),
-    ...(back.length > 1 ? [{ ...back[0], key: "back", title: `${back.length} alerts came back`, group: back }] : back),
-    ...home.decide.filter(isStalled).map((r) => toLine(r, "wait", now)),
-    ...home.others.map((r) => toLine(r, "wait", now)),
+// Alerts and fixes neo follows that are stuck, came back or wait on someone else. None of them asks you anything.
+export function followUps(home: Home, now: number): FollowUp[] {
+  const line = (r: HomeRow, word: string) => ({ key: r.key, title: cleanTitle(r.title, 160), href: r.href, line: word, elapsed: elapsed(Math.max(0, now - (r.at || now))) });
+  return [
+    ...[...home.regressed].sort((x, y) => y.at - x.at).map((r) => line(r, "Came back")),
+    ...home.decide.filter(isStalled).map((r) => line(r, r.question || "Stuck")),
+    ...home.others.map((r) => line(r, "Waiting on others")),
   ];
-
-  const midnight = new Date(now * 1000);
-  midnight.setHours(0, 0, 0, 0);
-  const today = home.moved.filter((r) => r.at >= midnight.getTime() / 1000);
-  // An alert counts once it is closed or verified (not when it merely moved a stage); its run is the same item.
-  const doneLoop = (r: HomeRow) => r.kind === "loop" && (r.loop?.status === "closed" || r.loop?.stage === "verified");
-  const loopHrefs = new Set(today.filter((r) => r.kind === "loop").map((r) => r.href));
-  const counted = today.filter((r) => (r.kind === "loop" ? doneLoop(r) : !loopHrefs.has(r.href)));
-
-  const sinceAt = home.since ? new Date(home.since * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
-
-  return {
-    verdict: n === 0 ? "Nothing needs you." : `${n} ${n === 1 ? "thing needs" : "things need"} you.`,
-    rest: stopped.length ? `${stopped.length} stopped before finishing.` : n > 0 ? "The rest is handled." : waitingOn ? `Neo is waiting on ${cleanTitle(waitingOn.title)}.` : "Nothing is waiting either.",
-    since: sinceAt ? `Since you last looked at ${sinceAt}.` : "",
-    asks,
-    stopped,
-    happening: lines.slice(0, HAPPENING_SHOWN),
-    moreHappening: Math.max(0, lines.length - HAPPENING_SHOWN),
-    handled: {
-      total: counted.length,
-      alerts: counted.filter((r) => r.kind === "loop").length,
-      verified: counted.filter((r) => r.kind === "loop" && r.loop?.stage === "verified").length,
-      answered: counted.filter((r) => r.kind !== "loop" && r.source === "slack").length,
-    },
-    overdue: home.decide.filter((r) => !isStalled(r) && ageOf(r, now) > DAY).length,
-    later: home.later || 0,
-    closable: home.closable || 0,
-  };
 }
