@@ -180,6 +180,29 @@ def linux_manifest() -> Path:
     return Path("/etc/neo/system-watches.json")
 
 
+CONTROL = Path("/usr/local/sbin/neo-watch-control")  # lets the dashboard start and stop checks, where it is installed
+
+
+def _blind(folder: Path, every: object, breaches: list[dict]) -> str:
+    """Why a check can't be trusted right now: it stopped running, or could not read something. "" when it can."""
+    last = _last_run(folder)
+    if isinstance(every, int) and not (last and time.time() - last < every * 120 + 3600):
+        return f"It has not run since {datetime.fromtimestamp(last).strftime('%b %-d')}" if last else "It has never run"
+    missed = [b["key"].split("unreachable:", 1)[1] for b in breaches if "unreachable:" in b["key"]]
+    return f"It could not read {', '.join(missed[:3])}" if missed else ""
+
+
+def _last_run(folder: Path) -> Optional[float]:
+    """When it last finished. A check with only parts (folder/*/state.json) is as old as its oldest part."""
+    def read(path: Path) -> Optional[float]:
+        try:
+            at = json.loads(path.read_text())["last_run_at"]
+        except (OSError, ValueError, KeyError, TypeError):
+            return None
+        return at if isinstance(at, (int, float)) else None
+    return read(folder / "state.json") or min(filter(None, map(read, folder.glob("*/state.json"))), default=None)
+
+
 def _systemd_properties(unit: str) -> Optional[dict[str, str]]:
     try:
         result = subprocess.run(["systemctl", "show", unit, "--property=ActiveState,Result,ExecMainStatus"],
@@ -209,6 +232,9 @@ def collect_linux() -> list[dict]:
         timer = _systemd_properties(f"neo-watch-{name}.timer")
         service = _systemd_properties(f"neo-watch-{name}.service")
         breaches = open_breaches(folder)
+        serious = tuple(k for k in entry.get("serious") or [] if isinstance(k, str))
+        for b in breaches:
+            b["serious"] = bool(serious) and b["key"].startswith(serious)
         exit_status = None
         if service and service.get("Result") not in (None, "", "success"):
             try:
@@ -217,11 +243,11 @@ def collect_linux() -> list[dict]:
                 exit_status = 1
         label = PREFIX + name
         rows.append({"id": label, "labels": [label], "plists": [], "linux_names": [name],
-                     "kind": "check", "running": bool(service and service.get("ActiveState") == "activating"),
+                     "kind": "check" if CONTROL.exists() else "job", "running": bool(service and service.get("ActiveState") == "activating"),
                      "summary": "", "name": name.replace("-", " ").capitalize(), "folder": str(folder),
                      "about": describe(folder), "schedule": entry.get("schedule", "Scheduled"),
                      "loaded": None if timer is None else timer.get("ActiveState") == "active",
-                     "last_exit": exit_status, "last_run": None, "open": len(breaches),
+                     "last_exit": exit_status, "last_run": iso(at) if (at := _last_run(folder)) else None, "blind": _blind(folder, entry.get("every"), breaches), "open": len(breaches),
                      "breaches": breaches[:MAX_OPEN], "complete": len(breaches) <= MAX_OPEN})
     return rows
 

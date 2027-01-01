@@ -2384,6 +2384,11 @@ def watch_checked(client, loop):
             log.info("watch %s findings not posted: notifications paused (still on the dashboard)", watch["id"])
             return
         mention = f"<@{NOTIFY_USER}> " if NOTIFY_CHANNEL and NOTIFY_USER and not personal else ""
+
+        def send(text: str) -> None:
+            speaker = watch["owner"] if personal else people.owner_id()
+            asyncio.run_coroutine_threadsafe(as_cos(speaker, post_markdown(client, where, None, text)), loop)
+
         if meta["status"] != "done":
             earlier = [m for m in list_runs(300) if m.get("kind") == "watch" and m.get("watch_id") == watch["id"] and m["id"] < meta["id"]]
             if meta.get("source") != "schedule" or (earlier and earlier[0]["status"] != "done"):
@@ -2391,14 +2396,15 @@ def watch_checked(client, loop):
             link = f" [Open the run]({DASHBOARD_URL}/#{meta['id']})." if DASHBOARD_URL else ""
             text = f"{mention}The **{watch['name']}** watch could not finish its check ({meta['status']}).{link}"
         else:
+            if meta.get("watch_blind") and watches.tell_blind(watch["id"]):
+                send(f"{mention}The **{watch['name']}** watch can't see its data, so it can't warn you: {meta['watch_blind']}")
             worth = [f for f in new if f["severity"] == "high" or (personal and f["severity"] == "medium")]
             if not worth:
                 return
             noun = "problem" if len(worth) == 1 else "problems"
             text = (f"{mention}**{watch['name']}** found {len(worth)} {noun}\n\n{findings_markdown(worth)}\n\n"
                     "Reply `@neo live fix 1` (or any instruction) in this thread to start an agent on one.")
-        speaker = watch["owner"] if personal else people.owner_id()
-        asyncio.run_coroutine_threadsafe(as_cos(speaker, post_markdown(client, where, None, text)), loop)
+        send(text)
     return notify
 
 
