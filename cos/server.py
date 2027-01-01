@@ -9,6 +9,7 @@ GET  /api/digest?key=run:<id>|agent:<id>  the trace page's visual digest (ready 
 POST /api/digest/refresh            {key} -> rebuild the digest now
 POST /api/uploads?name=&run=|cwd=   raw bytes -> {path}: a file added to a message (cos/attachments.py)
 POST /api/tasks/close|reopen        {items: [{id, session, pane, sid}]}: close tasks (cos/tasks.py), or put them back
+POST /api/home/later                {items: [{key, at}], until} -> remind me then (epoch seconds; null takes it back); cos/reminders.py
 POST /api/home/close                {key} -> close a card's ask: a decision, a wait on others, or a stopped-unfinished row (until a newer card)
 POST /api/mentions/<id>/<send|neo|dismiss>   {text} for send: post as the owner in that thread
 POST /api/mentions/check            look for new mentions of the owner now
@@ -54,7 +55,7 @@ from pathlib import Path
 from typing import Optional
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
-from . import ask, brief, cards, digest, fleet, home, loops, memory, mentions, pause, settings, tasks, watches, work
+from . import ask, brief, cards, digest, fleet, home, loops, memory, mentions, pause, reminders, settings, tasks, watches, work
 from .config import agent_brief, default_engine, owner_fields, workdir
 from .herdr import HerdrError
 from .runner import ENGINES, TERMINAL, Run, list_runs, valid_run_id
@@ -1311,6 +1312,16 @@ class Handler(BaseHTTPRequestHandler):
             PAGE_UPLOADS.release()
         return self._json({"path": path, "name": os.path.basename(path)}, HTTPStatus.CREATED)
 
+    def _on_my_home(self, user: str, key: str) -> bool:
+        """A person's own item of any kind: a reminder is kept under their name and shows them nothing, so the key only has to be sane."""
+        return self._key_is_mine(user, key) or key.startswith(("loop:", "mention:"))
+
+    def _later(self, viewer: str | None, body: dict):
+        try:
+            return self._json(reminders.put_off(viewer, body.get("items"), body.get("until")))
+        except ValueError as exc:
+            return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+
     def _tasks_post(self, viewer: str | None, action: str, body: dict):
         """Close tasks, or put closed ones back on the list. viewer None: the owner, who alone may end live agents."""
         items = body.get("items")
@@ -1368,6 +1379,11 @@ class Handler(BaseHTTPRequestHandler):
             if not self._key_is_mine(user, key):
                 return self._error(HTTPStatus.NOT_FOUND, "not on your dashboard")
             return self._json(home.close_waiting(key))
+        if parts == ["api", "home", "later"]:
+            items = body.get("items") if isinstance(body.get("items"), list) else []
+            if not all(isinstance(i, dict) and self._on_my_home(user, str(i.get("key") or "")) for i in items):
+                return self._error(HTTPStatus.NOT_FOUND, "not on your dashboard")
+            return self._later(user, body)
         if parts == ["api", "digest", "refresh"]:
             key = str(body.get("key") or "")
             if not digest.valid_key(key) or not self._key_is_mine(user, key):
@@ -1578,6 +1594,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(home.close_waiting(str((body or {}).get("key", ""))))
             except ValueError as exc:
                 return self._error(HTTPStatus.BAD_REQUEST, str(exc))
+        if parts == ["api", "home", "later"]:
+            return self._later(None, body or {})
         if parts == ["api", "home", "do"]:
             try:
                 return self._json(do_recommendation(str((body or {}).get("key", ""))), HTTPStatus.ACCEPTED)

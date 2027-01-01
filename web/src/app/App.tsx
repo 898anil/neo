@@ -103,6 +103,7 @@ export function App() {
             <>
               <span><kbd>1</kbd>–<kbd>9</kbd> do it</span>
               <span><kbd>J</kbd> <kbd>K</kbd> move</span>
+              <span><kbd>L</kbd> later</span>
               <span><kbd>↵</kbd> open</span>
               <span><kbd>⌘K</kbd> go to</span>
             </>

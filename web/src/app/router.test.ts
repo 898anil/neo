@@ -28,9 +28,11 @@ describe("parseRoute", () => {
 
 it("parses the sessions list and its filter", () => {
   expect(parseRoute("#/sessions")).toEqual({ name: "sessions", filter: "all" });
-  expect(parseRoute("#/sessions/running")).toEqual({ name: "sessions", filter: "running" });
+  expect(parseRoute("#/sessions/running")).toEqual({ name: "sessions", filter: "progress" });
+  expect(parseRoute("#/sessions/close")).toEqual({ name: "sessions", filter: "close" });
+  expect(parseRoute("#/sessions/toString")).toEqual({ name: "sessions", filter: "all" });
   expect(parseRoute("#/sessions/nonsense")).toEqual({ name: "sessions", filter: "all" });
-  expect(routeHref({ name: "sessions", filter: "stopped" })).toBe("#/sessions/stopped");
+  expect(routeHref({ name: "sessions", filter: "close" })).toBe("#/sessions/close");
   expect(routeHref({ name: "sessions", filter: "all" })).toBe("#/sessions");
 });
 

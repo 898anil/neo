@@ -100,3 +100,11 @@ describe("helpers", () => {
     expect(cleanTitle("word ".repeat(30), 160)).toBe("word ".repeat(30).trim());
   });
 });
+
+it("keeps links and emoji codes out of titles", () => {
+  expect(cleanTitle("https://app.example.com/chat/37391b83 Just try to create this")).toBe("Just try to create this");
+  expect(cleanTitle(":stethoscope: neo guard · `python` was killed")).toBe("neo guard · python was killed");
+  expect(cleanTitle("see <https://x.example.com/t|the thread> at 10:30:00")).toBe("see the thread at 10:30:00");
+  expect(cleanTitle("https://pages.example.com/atlas")).toBe("Link to pages.example.com");
+  expect(cleanTitle("User-visible error: :red_circle: error · Unknown")).toBe("User-visible error: error · Unknown");
+});

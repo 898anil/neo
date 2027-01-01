@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
-from . import fleet, progress
+from . import fleet, outcomes, progress, reminders
 from .runner import Run, list_runs
 from .store import JsonStore
 
@@ -120,6 +120,20 @@ def is_task(meta: dict) -> bool:
     return meta.get("source") in STARTED_BY_A_PERSON and kind not in AUTOMATIC_KINDS and not kind.startswith("a2a")
 
 
+def worth_checking() -> list[dict]:
+    """Everyone's recent runs that may have opened a pull request (cos/outcomes.py)."""
+    since, put_off = time.time() - DAYS * 86400, reminders.runs()
+
+    def wanted(meta: dict) -> bool:
+        return meta["id"] in put_off or ((is_task(meta) or meta.get("kind") not in outcomes.SKIP_KINDS and not meta.get("continued_by")) and _recent(meta, since))
+
+    return list_runs(sys.maxsize, match=wanted)
+
+
+def _recent(meta: dict, since: float) -> bool:
+    return touched(meta) >= since or (is_live(meta) and meta.get("status") in LIVE_OPEN)
+
+
 def touched(meta: dict) -> float:
     return fleet._iso_ts(meta.get("updated_at")) or fleet._iso_ts(meta.get("created_at")) or 0.0
 
@@ -201,12 +215,15 @@ def _agent_row(agent: dict, run_row: Optional[dict]) -> dict:
                        "kind": None, "cost": None, "slack": agent.get("slack_thread") if isinstance(agent.get("slack_thread"), str) else None,
                        "repo": agent.get("repo") or ""}
     if not run_row and agent.get("run_id"):
-        base["by_neo"] = True  # neo started it, for a run that is not on the list: a conversation that went on elsewhere
+        # neo started it, for a run that is not on the list: a conversation that went on elsewhere
+        base.update(by_neo=True, run=agent["run_id"])
     if agent.get("renamed"):
         base = {**base, "title": agent["title"]}
     base = {k: v for k, v in base.items() if k != "closed"}  # it is open again
     return {**base, "session": agent["session"], "pane": agent.get("pane_id"), "sid": agent.get("session_id"), "live": True, "bucket": where,
-            "word": WORDS[where], "doing": doing, "line": line or _clip(said), "at": max(agent.get("last_active") or 0, base.get("at") or 0)}
+            "word": WORDS[where], "doing": doing, "line": line or _clip(said),
+            "agent": agent,  # for _placed only
+            "at": max(agent.get("last_active") or 0, base.get("at") or 0)}
 
 
 def _own_title(meta: dict) -> dict:
@@ -223,6 +240,73 @@ def _found(words: list[str], *texts) -> bool:
     return all(w in text for w in words)
 
 
+def _placed(viewer: Optional[str], rows: list[dict], metas: dict) -> list[dict]:
+    """Each row with what it asks of the person now: "group" (you, progress, close), "word", "prs", "later" (its
+    reminder) and "headline" (its goal in a few words, when neo wrote a card about it)."""
+    from . import cards
+
+    outcomes.refresh()
+    since, put_off = time.time() - DAYS * 86400, reminders.runs()
+    known, marks, written, now = outcomes.STORE.read(), reminders.STORE.read(), cards.STORE.read(), time.time()
+    out = []
+    for row in rows:
+        row = dict(row)
+        agent, run_id = row.pop("agent", None) or {}, row["id"] or row.pop("run", None)
+        meta = metas.get(run_id) or (_meta(run_id) if run_id else None)
+        found = outcomes.of_run(meta, known) if meta else None
+        if found and not _recent(meta, since) and run_id not in put_off:
+            found["checked"] = True  # an old one a search found: nobody reads its log any more, what is known is all there is
+        keys = [k for k in (row.get("sid") and f"agent:{row['sid']}", run_id and f"run:{run_id}") if k]
+        stands, card = _stands(row, meta, keys, written, agent, now)
+        group, word = outcomes.place(stands, found)
+        until = max((t for t in (reminders.of(viewer, k, row["at"], marks, now) for k in keys) if t), default=None)
+        extra = {"group": group, "word": word, "prs": outcomes.shown(found["prs"]) if found else []}
+        if until and until > now and group == "you":
+            extra.update(group="progress", word="Reminder set", later=until)
+        elif until and group == "you":
+            extra["reminded_at"] = until
+        if card.get("headline") and not str(row.get("kind") or "").startswith("a2a"):
+            extra["headline"] = card["headline"]
+        out.append({**row, **extra})
+    return out
+
+
+def _meta(run_id: str) -> Optional[dict]:
+    try:
+        return Run(run_id).meta()
+    except (OSError, ValueError):
+        return None
+
+
+def _stands(row: dict, meta: Optional[dict], keys: list[str], written: dict, agent: dict, now: float) -> tuple[str, dict]:
+    """(where the task stands, its card): its bucket, unless Home knows better. A task that ended without saying how can
+    have a card with an open question (home.needs_of), and one whose question the person closed on Home is answered."""
+    from . import home
+
+    card = next((written[k] for k in keys if k in written), {})
+    where = row["bucket"]
+    if where == "done" and meta and not row["id"]:  # an agent neo started, whose run is not on this list
+        where = BY_CONCLUSION.get((meta.get("conclusion") or {}).get("state"), "done")
+    if where == "running":
+        return where, card
+    seen = lambda key: fleet.seen.get(key) or 0.0  # noqa: E731
+    asks = agent.get("attention") if agent.get("attention") in home.DECIDE_ATTENTION else None
+    if where != "done":
+        if asks in ("approve", "stuck") or not any(seen(home.waiting_key(k)) >= row["at"] for k in keys):
+            return where, card
+        return ("idle" if agent else "done"), card
+    for key in keys:
+        kind = key.split(":")[0]
+        needs, _, _ = home.needs_of({"key": key, "kind": kind, "at": row["at"], "attention": asks, "source": row.get("source"),
+                                     "last_text": agent.get("last_text") or "", "prompts": agent.get("prompts"), "now": now,
+                                     "conclusion": (meta or {}).get("conclusion")}, written.get(key), seen)
+        if needs in ("you", "unfinished"):
+            return ("needs" if needs == "you" else "stopped"), card
+        if needs == "others":
+            return "waiting", card
+    return where, card
+
+
 def listing(viewer: Optional[str], q: str = "", automatic: bool = False) -> dict:
     """{"rows": newest activity first, then those the person closed ("closed": true), "total": how many are not closed}. viewer: whose dashboard this is (fleet.owns)."""
     from .people import is_owner
@@ -231,6 +315,7 @@ def listing(viewer: Optional[str], q: str = "", automatic: bool = False) -> dict
     words = q.lower().split()
     since = time.time() - DAYS * 86400
     agents = open_agents() if owner else None
+    put_off = reminders.STORE.read()
 
     def wanted(meta: dict) -> bool:
         if not fleet.owns(viewer, meta.get("slack_user")) or not (automatic or is_task(meta)):
@@ -238,11 +323,12 @@ def listing(viewer: Optional[str], q: str = "", automatic: bool = False) -> dict
         if words:
             meta = meta if owner else _own_title(meta)
             return _found(words, meta.get("id"), meta.get("title"), meta.get("prompt"), (meta.get("conclusion") or {}).get("line"), _repo(meta.get("cwd")))
-        return touched(meta) >= since or (is_live(meta) and meta.get("status") in LIVE_OPEN)
+        return _recent(meta, since) or reminders.has(viewer, f"run:{meta['id']}", put_off)  # it has to come back
 
     marks = _put_away.read()
-    by_agent, rows = {}, []
+    by_agent, rows, metas = {}, [], {}
     for meta in list_runs(sys.maxsize, match=wanted):
+        metas[meta["id"]] = meta
         row = _run_row(meta if owner else _own_title(meta), agents)
         if is_put_away(meta, row["bucket"], viewer, marks):
             row["closed"] = True
@@ -255,7 +341,9 @@ def listing(viewer: Optional[str], q: str = "", automatic: bool = False) -> dict
         row = by_agent.get(name)
         if row or not words or _found(words, agent.get("title"), agent.get("name"), agent.get("repo"), agent.get("last_text")):
             rows.append(_agent_row(agent, row))
-    rows = [r for r in rows if words or r["live"] or r["at"] >= since]
+    rows = [r for r in rows if words or r["live"] or r["at"] >= since or reminders.has(viewer, f"run:{r['id']}", put_off)]
     rows.sort(key=lambda r: -r["at"])
+    rows = _placed(viewer, rows, metas)
     listed = [r for r in rows if not r.get("closed")]
-    return {"rows": listed[:SHOWN] + [r for r in rows if r.get("closed")][:SHOWN], "total": len(listed)}
+    late = [r for r in listed[SHOWN:] if r["group"] == "you" or r.get("later")]  # the cut never drops what needs the person
+    return {"rows": listed[:SHOWN] + late + [r for r in rows if r.get("closed")][:SHOWN], "total": len(listed)}

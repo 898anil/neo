@@ -31,7 +31,7 @@ beforeEach(() => {
   });
 });
 afterEach(() => { show(["a", "b", "c"]); vi.useRealTimers(); vi.restoreAllMocks(); });
-const open = async (filter: "all" | "closed" | "needs" = "all") => { render(<UndoProvider><Sessions filter={filter} /></UndoProvider>); await act(async () => {}); };
+const open = async (filter: "all" | "closed" = "all") => { render(<UndoProvider><Sessions filter={filter} /></UndoProvider>); await act(async () => {}); };
 const later = () => act(async () => { await vi.advanceTimersByTimeAsync(5100); });
 
 it("closes one task after the time to undo, and it is gone from the list at once", async () => {
@@ -57,7 +57,7 @@ it("Undo keeps it", async () => {
 
 it("closes all that are done, but no terminal you opened yourself", async () => {
   await open();
-  fireEvent.click(screen.getByRole("button", { name: "Close all 3 done" }));
+  fireEvent.click(screen.getByRole("button", { name: "Close all 3" }));
   await later();
   expect(posts[0].body.items.map((i) => i.id || i.pane)).toEqual(["a", "b", "w2:p1"]);
   expect(screen.getByText("Task c")).toBeInTheDocument();
@@ -70,7 +70,12 @@ it("C closes the selected task and selects the next", async () => {
   fireEvent.keyDown(window, { key: "c" });
   fireEvent.keyDown(window, { key: "c" }); // the first is sent now
   await later();
-  expect(posts.map((p) => p.body.items[0].id)).toEqual(["a", "b"]);
+  expect(posts.map((p) => p.body.items[0].id)).toEqual(["c"]); // what needs you is first; the next one is working, so C leaves it
+  fireEvent.keyDown(window, { key: "j" });
+  fireEvent.keyDown(window, { key: "c" });
+  fireEvent.keyDown(window, { key: "c" });
+  await later();
+  expect(posts.map((p) => p.body.items[0].id)).toEqual(["c", "a", "b"]);
 });
 
 it("one that could not be closed comes back and says why", async () => {

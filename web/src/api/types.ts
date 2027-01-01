@@ -14,13 +14,14 @@ export type HomeRow = {
   needs?: string; attention?: string | null; status?: string | null; question?: string; recommend?: string;
   do_it?: string; card?: Card | null; loop?: Loop | null; source?: string | null; repo?: string | null;
   run_id?: string | null; session?: string; pane_id?: string; slack_href?: string | null; pr_href?: string | null;
-  stage_label?: string; result?: string | null; urgent?: boolean; loop_ids?: string[]; mention?: Mention | null;
+  stage_label?: string; result?: string | null; urgent?: boolean; loop_ids?: string[]; task?: TaskRow; reminded_at?: number; also?: { key: string; at?: number }[]; mention?: Mention | null;
 };
 export type Mention = { id: string; draft_reply?: string; sent_text?: string; neo_task?: string; evidence?: string };
 export type Home = {
   now: number; since: number | null; counts: Record<string, number>;
   decide: HomeRow[]; in_flight: HomeRow[]; others: HomeRow[]; moved: HomeRow[]; regressed: HomeRow[];
   monitoring?: HomeRow[]; unfinished?: HomeRow[];
+  reviews?: HomeRow[]; later?: number; closable?: number; // finished tasks whose PR waits for you; how many items you put off; tasks with nothing left to do
 };
 export type AgentRow = {
   session: string; pane_id: string; session_id?: string; title?: string; name?: string; status: string;
@@ -35,8 +36,12 @@ export type TaskRow = {
   id: string | null; title: string; bucket: "running" | "needs" | "waiting" | "done" | "stopped" | "failed"; word: string; line: string;
   source?: string | null; kind?: string | null; repo?: string; cost?: number | null; slack?: string | null; at: number; live: boolean;
   doing?: { line: string; said: string; step: string; step_at?: string | null } | null; // cos/progress.py, while it runs
+  group?: "you" | "progress" | "close"; // what it asks of you now (cos/outcomes.py): something, nothing yet, or nothing any more
+  headline?: string; prs?: TaskPr[]; later?: number; reminded_at?: number; // later: you put it off until then
   session?: string; pane?: string; sid?: string | null; closed?: boolean; by_neo?: boolean; // closed: you took it off your list; by_neo: no id, but Neo started it
 };
+// A pull request the task opened. deploy: live, none (nothing to deploy), waiting (merged, prod is older), unknown (no proof).
+export type TaskPr = { url: string; number: number; repo: string; state: "OPEN" | "MERGED" | "CLOSED"; ci?: string | null; deploy?: "live" | "none" | "waiting" | "unknown" | null };
 export type TaskList = { rows: TaskRow[]; total: number };
 type Tone = "ok" | "new" | "changed" | "broken" | "unsure" | "neutral";
 // cos/digest.py SCHEMA: the summary beside a session, filled by a model and drawn here.
