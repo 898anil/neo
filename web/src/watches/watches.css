@@ -45,3 +45,12 @@
   .watches .filters select, .watches .filters .find { flex: 1 1 130px; min-width: 0; width: auto; height: 40px; }
   .flist .t, .wlist .t { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 }
+.flist .top { display: flex; align-items: center; gap: 12px; } .flist .top a { flex: 1; min-width: 0; width: auto; }
+.flist .top:has(.later-menu) { position: relative; z-index: 5; }
+.top .row-acts { display: flex; gap: 8px; flex: none; }
+.watches .closed { margin-bottom: 26px; } .watches .closed summary { cursor: pointer; font-size: 15px; color: var(--mute); padding: 6px 0; }
+@media (max-width: 720px) {
+  .flist .top { flex-direction: column; align-items: stretch; gap: 0; padding-bottom: 10px; } .flist .top a { width: 100%; }
+  .top .row-acts { padding-left: 30px; } .top .row-acts .btn { min-height: 40px; }
+}
+.watches section > .btn.more { margin-left: 0; }

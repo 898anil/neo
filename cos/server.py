@@ -271,7 +271,7 @@ def board_home(data: dict) -> dict:
 
 # The board lists findings by title; the detail sheet fetches /api/findings/<id> for the rest.
 FINDING_LIST_KEYS = ("id", "title", "status", "severity", "what", "first_seen", "last_seen", "times_seen",
-                     "status_at", "work", "watch", "watch_id", "repo", "link", "run_id")
+                     "status_at", "work", "watch", "watch_id", "repo", "link", "run_id", "closed_why", "recheck", "later")
 FINDING_WHAT_CHARS = 400
 
 
@@ -918,7 +918,7 @@ class Handler(BaseHTTPRequestHandler):
             self._json(glance_home(payload) if view == "glance" else payload)
         elif parts == ["api", "watches"]:
             listing = watches.listing(viewer)  # the boards read findings from /api/overview; keep this list slim
-            self._json({**listing, "findings": [board_finding(f) for f in listing.get("findings", [])]})
+            self._json({**listing, **{k: [board_finding(f) for f in listing.get(k, [])] for k in ("findings", "closed", "later")}})
         elif parts == ["api", "settings"]:
             self._json(self._settings_for(viewer))
         elif len(parts) == 3 and parts[:2] == ["api", "findings"]:
@@ -1405,11 +1405,11 @@ class Handler(BaseHTTPRequestHandler):
             if watch_checks_this_hour(user) >= PERSON_WATCH_CHECKS_PER_HOUR:
                 return self._error(HTTPStatus.TOO_MANY_REQUESTS, "That's a lot of checks this hour; it runs on its schedule meanwhile.")
             return self._json(watches.start(parts[2], "dashboard"), HTTPStatus.ACCEPTED)
-        if len(parts) == 4 and parts[:2] == ["api", "findings"] and parts[3] in ("dismiss", "reopen"):
+        if len(parts) == 4 and parts[:2] == ["api", "findings"] and parts[3] in ("dismiss", "reopen", "later"):
             found = watches.get_finding(parts[2])
             if not found or watches.finding_owner(found) != user:
                 return self._error(HTTPStatus.NOT_FOUND, "no such finding")
-            return self._json(watches.set_status(parts[2], "dismissed" if parts[3] == "dismiss" else "new"))
+            return self._set_finding(parts[2], parts[3], body)
         if parts == ["api", "mentions", "check"]:
             meta = mentions.start("dashboard", who=user)
             if not meta:
@@ -1644,11 +1644,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._error(HTTPStatus.BAD_REQUEST, str(exc))
             except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
                 return self._error(HTTPStatus.BAD_GATEWAY, str(exc))
-        if len(parts) == 4 and parts[:2] == ["api", "findings"] and parts[3] in ("dismiss", "reopen"):
-            try:
-                return self._json(watches.set_status(parts[2], "dismissed" if parts[3] == "dismiss" else "new"))
-            except ValueError as exc:
-                return self._error(HTTPStatus.NOT_FOUND, str(exc))
+        if len(parts) == 4 and parts[:2] == ["api", "findings"] and parts[3] in ("dismiss", "reopen", "later"):
+            return self._set_finding(parts[2], parts[3], body or {})
         if parts == ["api", "session", "resume"]:
             body = body or {}
             path = Path(str(body.get("path", "")))
@@ -1806,6 +1803,16 @@ class Handler(BaseHTTPRequestHandler):
             start_turn(run, prompt)
             return self._json({"ok": True}, HTTPStatus.ACCEPTED)
         self._error(HTTPStatus.NOT_FOUND, "not found")
+
+    def _set_finding(self, fid: str, action: str, body: dict) -> None:
+        if not watches.get_finding(fid):
+            return self._error(HTTPStatus.NOT_FOUND, "no such finding")
+        try:
+            if action == "later":
+                return self._json(watches.set_later(fid, body.get("until")))
+            return self._json(watches.set_status(fid, "dismissed" if action == "dismiss" else "new"))
+        except ValueError as exc:
+            return self._error(HTTPStatus.BAD_REQUEST, str(exc))
 
     @staticmethod
     def _mark_finding(body: dict | None, work_ref: dict) -> None:

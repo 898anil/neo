@@ -3,7 +3,7 @@ import { api } from "../api/client";
 import type { Watch } from "../api/types";
 import { Seg } from "../app/Seg";
 
-const EVERY: [string, string][] = [["30", "30 min"], ["60", "1 hour"], ["120", "2 hours"], ["240", "4 hours"], ["1440", "Daily"]];
+const EVERY: [string, string][] = [["30", "30 min"], ["60", "1 hour"], ["120", "2 hours"], ["240", "4 hours"], ["360", "6 hours"], ["1440", "Daily"]];
 const enc = encodeURIComponent;
 
 // Add or edit a watch: a read-only check an agent runs on a schedule.
@@ -14,7 +14,7 @@ export function WatchEditor({ watch, templates, taken, onClose, onSaved }: {
   const isNew = !watch;
   const [name, setName] = useState(watch?.name || "");
   const [what, setWhat] = useState(watch?.instructions || "");
-  const [every, setEvery] = useState(String(watch?.every || 120));
+  const [every, setEvery] = useState(String(watch?.every || 360));
   const [hours, setHours] = useState(watch?.hours || "work");
   const [enabled, setEnabled] = useState(watch ? (watch.enabled ? "on" : "off") : "on");
   const [busy, setBusy] = useState(false);

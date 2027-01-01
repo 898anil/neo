@@ -84,6 +84,7 @@ export type Finding = {
   repo?: string; next_step?: string; severity: "high" | "medium" | "low" | string; status: "new" | "working" | "dismissed" | string;
   first_seen?: string; last_seen?: string; status_at?: string; times_seen?: number; run_id?: string | null;
   work?: { run_id?: string | null; session?: string | null; pane_id?: string | null } | null; task?: string; cwd?: string; in_repo?: boolean;
+  closed_why?: string; recheck?: string; later?: number;
 };
 export type Watch = {
   id: string; name: string; every: number; hours: "work" | "always" | string; enabled: boolean; instructions: string;
@@ -94,7 +95,8 @@ export type SystemWatch = {
   id: string; name: string; kind?: string; loaded?: boolean | null; running?: boolean; last_exit?: number | null; last_run?: string | null;
   schedule: string; summary?: string; about?: string; open?: number; breaches?: { key: string; since?: string; detail?: string }[];
 };
-export type WatchData = { watches: Watch[]; findings: Finding[]; templates: { name: string; instructions: string }[]; system?: SystemWatch[] };
+export type WatchData = { watches: Watch[]; findings: Finding[]; templates: { name: string; instructions: string }[]; system?: SystemWatch[];
+  closed?: Finding[]; closed_total?: number; later?: Finding[] };
 export type PastRow = { path: string; engine: string; mtime: number; title: string; cwd?: string; repo?: string; session_id?: string;
   hits?: { who: string; text: string; ts?: number }[] };
 export type PastSearch = { results: PastRow[]; searched: number; total: number; next_before?: number | null };

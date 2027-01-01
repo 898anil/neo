@@ -132,7 +132,7 @@ test("Watches: open a finding and start a task from it, filled in", async ({ pag
   await expect(page).toHaveURL(/#\/watches\/f1$/);
   const pane = page.getByRole("region", { name: "Login 500s on stage" });
   await expect(pane.getByText("Since 14:00 the login handler throws.")).toBeVisible();
-  await pane.getByRole("button", { name: "Start working on it" }).click();
+  await pane.getByRole("button", { name: "Fix", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "New task" });
   await expect(dialog.getByLabel("Task")).toHaveValue("Fix the login handler");
   await page.keyboard.press("Escape");
