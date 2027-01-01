@@ -655,7 +655,8 @@ async def run_headless(client, channel: str, thread_ts: str, entry: Optional[dic
                 if not posted:
                     await reporter.finish("done", True)
                 if progress.final.strip() not in posted:
-                    await reporter.say(progress.final if not posted else ":hourglass: _Background work finished:_\n" + progress.final)
+                    linked = commands.page_links(progress.final, DASHBOARD_URL, run.id)
+                    await reporter.say(linked if not posted else ":hourglass: _Background work finished:_\n" + linked)
                     if spoken and not posted:
                         await say_aloud(client, channel, thread_ts, progress.final)
                     posted.append(progress.final.strip())
@@ -691,7 +692,7 @@ async def run_headless(client, channel: str, thread_ts: str, entry: Optional[dic
     answered = bool(progress.final.strip())
     await reporter.finish(status, answered)
     if answered:
-        await reporter.say(progress.final)
+        await reporter.say(commands.page_links(progress.final, DASHBOARD_URL, run.id))
         if spoken:
             await say_aloud(client, channel, thread_ts, progress.final)
     elif status != "done":
@@ -788,7 +789,7 @@ class LiveThread:
             final = data.get("last_text") or progress.final
             await self.reporter.finish("done", bool(final.strip()))
             if final.strip():
-                await self.reporter.say(final)
+                await self.reporter.say(commands.page_links(final, DASHBOARD_URL, progress.run_id))
             self.reporter = None  # the next event starts a new turn message
         elif state == "closed":
             await self.reporter.finish("done", True)
@@ -1204,6 +1205,8 @@ async def monitor_agents(client) -> None:
                         if fresh or follow[3] > 6:
                             FOLLOW.pop(key)
                             text = row["last_text"] if fresh else "_(finished without a new message)_"
+                            if row.get("run_id"):
+                                text = commands.page_links(text, DASHBOARD_URL, row["run_id"])
                             await post_markdown(client, follow[0], follow[1], text)
                             working_since.pop(key, None)
                         continue
@@ -3271,8 +3274,9 @@ async def finish_adopted_slack_runs(client) -> list:
                         posted.append(body)  # the old bot already posted this one
                         ANSWERED.add(thread)
                     elif event["kind"] == "result" and body not in posted:
+                        linked = commands.page_links(body, DASHBOARD_URL, meta["id"])
                         await post_markdown(client, channel, thread,
-                                            body if not posted else ":hourglass: _Background work finished:_\n" + body)
+                                            linked if not posted else ":hourglass: _Background work finished:_\n" + linked)
                         posted.append(body)
                         ANSWERED.add(thread)
                 if final["status"] != "running":
@@ -3288,7 +3292,7 @@ async def finish_adopted_slack_runs(client) -> list:
                 await asyncio.sleep(_ADOPT_POLL_SECONDS)
             if not posted:
                 text = last_text if final["status"] == "done" and last_text else f":warning: The run ended ({final['status']}). See the dashboard."
-                await post_markdown(client, channel, thread, text)
+                await post_markdown(client, channel, thread, commands.page_links(text, DASHBOARD_URL, meta["id"]))
 
         async def follow(meta=meta, work=wait_and_post):
             # The thread is busy until this ends, as for any run: without this, the next message in it failed

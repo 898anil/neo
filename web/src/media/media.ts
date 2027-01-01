@@ -1,13 +1,15 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api/client";
 
-// A picture or video of a run (cos/media.py). refs: how the conversation names it.
-export type MediaItem = { key: string; name: string; type: "image" | "video"; size: number | null; mtime: number | null; refs: string[] };
+// A picture, video or page (HTML the agent made to explain something) of a run (cos/media.py). refs: how the conversation names it.
+export type MediaItem = { key: string; name: string; type: "image" | "video" | "page"; size: number | null; mtime: number | null; refs: string[] };
 export type Media = { runId?: string; items: MediaItem[]; open: (key: string) => void };
 
 export const MediaContext = createContext<Media>({ items: [], open: () => {} });
 export const useMedia = () => useContext(MediaContext);
 export const mediaUrl = (runId: string, key: string) => `/api/runs/${encodeURIComponent(runId)}/media/${encodeURIComponent(key)}`;
+
+export const pageTitle = (name: string) => name.replace(/\.neo\.html$/, "").replace(/-/g, " ");
 
 const EVERY_MS = 6000;
 

@@ -17,6 +17,7 @@ from tests.test_accounts import load_script
 from tests.test_dashboard_people import AJAY, OWNER, Base
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"p" * 100
+PAGE = b"<!DOCTYPE html><title>Why</title><script>1</script>"
 MP4 = b"\x00\x00\x00\x20ftypisom" + b"v" * 1000
 
 
@@ -57,7 +58,8 @@ class LookTest(Base):
         super().setUp()
         self.home = self.dir / "home"
         for name, data in {"code/a.png": PNG, "code/b.mp4": MP4, ".ssh/c.png": PNG, "code/.git/d.png": PNG, ".cache/tmp/e.png": PNG,
-                           ".cache/tmp/.x/f.png": PNG, "code/fake.png": b"-----BEGIN KEY", "code/page.svg": b"<svg/>", "code/empty.png": b""}.items():
+                           ".cache/tmp/.x/f.png": PNG, "code/fake.png": b"-----BEGIN KEY", "code/page.svg": b"<svg/>", "neo-pages/why.neo.html": PAGE, "code/index.html": PAGE, "code/odd.neo.html": b"KEY=1",
+                           "code/big.neo.html": PAGE + b" " * media.MAX_PAGE_BYTES, ".ssh/h.neo.html": PAGE, "code/empty.png": b""}.items():
             path = self.home / name
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(data)
@@ -68,9 +70,10 @@ class LookTest(Base):
 
     def test_only_real_media_inside_the_home_and_no_hidden_folder(self):
         paths = [str(self.home / p) for p in ("code/a.png", "code/b.mp4", ".ssh/c.png", "code/.git/d.png", ".cache/tmp/e.png", ".cache/tmp/.x/f.png",
-                                              "code/fake.png", "code/page.svg", "code/empty.png", "code/link.png", "code/pipe.png", "code/no.png", "code")]
+                                              "code/fake.png", "code/page.svg", "code/empty.png", "code/link.png", "code/pipe.png", "code/no.png", "code",
+                                              "neo-pages/why.neo.html", "code/index.html", "code/odd.neo.html", "code/big.neo.html", ".ssh/h.neo.html")]
         paths += ["~/code/a.png", str(self.home / "code/../../outside.png"), str(self.dir / "outside.png")]
-        want = {str(self.home / "code/a.png"), str(self.home / "code/b.mp4"), str(self.home / ".cache/tmp/e.png"), "~/code/a.png"}
+        want = {str(self.home / "code/a.png"), str(self.home / "code/b.mp4"), str(self.home / ".cache/tmp/e.png"), "~/code/a.png", str(self.home / "neo-pages/why.neo.html")}
         out = io.BytesIO()
         self.neo_run.media(self.home, {"look": paths}, out)
         there = json.loads(out.getvalue())
@@ -131,6 +134,27 @@ class ServeTest(Base):
         self.assertEqual((h.sent[0], h.wfile.getvalue()), (200, PNG))
         self.assertIn(("Content-Type", "image/png"), h.sent)
         self.assertIn(("X-Content-Type-Options", "nosniff"), h.sent)
+
+    def test_a_page_runs_cut_off_from_the_dashboard(self):
+        (self.work / "why.neo.html").write_bytes(PAGE)
+        (self.work / "index.html").write_bytes(PAGE)
+        run = self.run_("Page: why.neo.html (also index.html)")
+        rows = self.rows(run)
+        self.assertEqual([(r["name"], r["type"]) for r in rows], [("why.neo.html", "page")])
+        h = self.get(f"/api/runs/{run.id}/media/{rows[0]['key']}")  # opened on its own: no scripts, so it can't send itself away
+        self.assertTrue(dict(s for s in h.sent if isinstance(s, tuple))["Content-Security-Policy"].endswith("sandbox"))
+        h = self.get(f"/api/runs/{run.id}/media/{rows[0]['key']}", Sec_Fetch_Dest="iframe")
+        self.assertEqual((h.sent[0], h.wfile.getvalue()), (200, PAGE))
+        self.assertIn(("Content-Type", "text/html; charset=utf-8"), h.sent)
+        policy = dict(s for s in h.sent if isinstance(s, tuple))["Content-Security-Policy"]
+        self.assertIn("default-src 'none'", policy)
+        self.assertIn("sandbox allow-scripts", policy)
+        self.assertNotIn("allow-same-origin", policy)
+        self.assertNotIn("connect-src", policy)
+
+    def test_html_posted_in_slack_is_never_a_page(self):
+        seen = media.Mentions("- x.neo.html: `neo-slack file F0D0U832PJN`", "/w").rows()
+        self.assertEqual([r for r in seen if "slack" in r], [])
 
     def test_a_video_can_be_sought(self):
         run = self.run_()

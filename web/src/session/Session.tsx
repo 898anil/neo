@@ -68,7 +68,7 @@ function Ended({ runId }: { runId?: string | null }) {
 function Shell(props: {
   title: string; path: string; slack?: string | null; status?: string; facts: [string, React.ReactNode][]; digestKey?: string;
   feed: Feed<unknown>; actions: React.ReactNode; post: (t: string, id: string) => Promise<unknown>; final?: boolean; placeholder: string; locked?: boolean; notice?: React.ReactNode;
-  runId?: string; quick?: boolean; cwd?: string;
+  runId?: string; quick?: boolean; cwd?: string; page?: string; onPageClosed?: () => void;
 }) {
   const { outbox, send, retry } = useOutbox(props.feed.events, props.post, props.feed.refresh, props.final);
   const digest = useDigest(props.digestKey);
@@ -77,9 +77,27 @@ function Shell(props: {
   const before = useRef(0); // earlier events loaded in front are not news
   const anchor = useRef<number | null>(null); // distance from the bottom to keep while earlier events load
   const items = useRunMedia(props.runId, props.feed.events.length);
-  const [shown, setShown] = useState<string | null>(null);
-  const media = useMemo(() => ({ runId: props.runId, items, open: setShown }), [props.runId, items]);
-  const closeViewer = useCallback(() => setShown(null), []);
+  const [shown, setShown] = useState<{ key: string; name?: string } | null>(null);
+  const files = useRef(items);
+  files.current = items;
+  const open = useCallback((key: string) => setShown({ key, name: files.current.find((i) => i.key === key)?.name }), []);
+  // Saved again, a file has a new key: what you have open stays open, in its newest version.
+  const at = !shown || items.some((i) => i.key === shown.key) ? shown?.key : items.filter((i) => i.name === shown.name).at(-1)?.key ?? shown.key;
+  const media = useMemo(() => ({ runId: props.runId, items, open }), [props.runId, items, open]);
+  const { page, onPageClosed } = props;
+  const wanted = page ? items.filter((i) => i.type === "page" && i.name === page).at(-1)?.key : undefined;
+  const [pageLost, setPageLost] = useState(false);
+  const pageOpen = useRef(false);
+  useEffect(() => { // a link to a page opens it, once: what you open after that is yours
+    if (!page || pageOpen.current) return;
+    if (wanted) { open(wanted); setPageLost(false); pageOpen.current = true; return; }
+    const t = window.setTimeout(() => setPageLost(true), PAGE_WAIT_MS);
+    return () => window.clearTimeout(t);
+  }, [page, wanted, open]);
+  const closeViewer = useCallback(() => {
+    setShown(null);
+    if (pageOpen.current) onPageClosed?.();
+  }, [onPageClosed]);
   const [away, setAway] = useState(false); // scrolled up, reading something earlier
   const count = props.feed.events.length;
   const seen = useRef(count);
@@ -144,6 +162,7 @@ function Shell(props: {
       </div>
       <div className="composer-wrap">
         {away && <button type="button" className="latest" onClick={latest}>{fresh > 0 ? `${fresh} new below` : "Jump to latest"} ↓</button>}
+        {pageLost && <p className="composer-note" role="status">That page is no longer on the machine. Ask neo to make it again.</p>}
         {props.notice && <p className="composer-note">{props.notice}</p>}
         <Composer onSend={send} placeholder={props.placeholder} disabled={props.locked} quick={props.quick && !outbox.length} target={{ run: props.runId, cwd: props.cwd }} />
       </div>
@@ -156,14 +175,14 @@ function Shell(props: {
           ))}
         </div>
       </aside>
-      {shown && props.runId && <Viewer items={items} at={shown} runId={props.runId} onMove={setShown} onClose={closeViewer} />}
+      {at && props.runId && <Viewer items={items} at={at} runId={props.runId} onMove={open} onClose={closeViewer} />}
     </div>
     </MediaContext.Provider>
   );
 }
 
 export function Session({ route }: { route: AgentRoute | RunRoute }) {
-  return route.name === "agent" ? <AgentSession route={route} /> : <RunSession id={route.id} log={route.log} />;
+  return route.name === "agent" ? <AgentSession route={route} /> : <RunSession id={route.id} log={route.log} page={route.page} />;
 }
 
 function AgentSession({ route }: { route: AgentRoute }) {
@@ -214,6 +233,7 @@ function AgentSession({ route }: { route: AgentRoute }) {
   );
 }
 
+const PAGE_WAIT_MS = 15000; // the list of files is asked for twice in that time
 const REOPEN_TRIES = 60; // every 2 seconds
 
 /** Closes this task and goes back to the list; Undo there keeps it. */
@@ -225,11 +245,12 @@ function useLeave() {
   };
 }
 
-function RunSession({ id, log }: { id: string; log?: boolean }) {
+function RunSession({ id, log, page }: { id: string; log?: boolean; page?: string }) {
   const feed = useRunFeed(id);
   const m: RunMeta | undefined = feed.meta;
-  const target = m && !log ? liveTarget(m) : null;
+  const target = m && !log && !page ? liveTarget(m) : null;
   const [replied, setReplied] = useState(false);
+  const closePage = useCallback(() => location.replace(routeHref({ name: "run", id })), [id]);
   const leave = useLeave();
   useEffect(() => { // a reply reopens the conversation as a new run: go there when it exists
     if (!replied) return;
@@ -273,6 +294,8 @@ function RunSession({ id, log }: { id: string; log?: boolean }) {
         </>
       )}
       runId={id}
+      page={page}
+      onPageClosed={closePage}
       quick={waits}
       placeholder={reply ? "Reply to carry on this conversation" : live
         ? (there ? "This run is live in a terminal: open its agent to write to it" : (m.slack_url ? "This live session was closed. Reply in its Slack thread to carry on." : "This live run's terminal has ended. Start a new task to continue."))

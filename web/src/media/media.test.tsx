@@ -79,3 +79,17 @@ it("keeps the list that arrives after the conversation grew", async () => {
   expect(result.current).toEqual([A]);
   vi.restoreAllMocks();
 });
+
+it("shows a page in a frame that can't reach the dashboard", () => {
+  const page = item("p1", "why-it-failed.neo.html", { type: "page" });
+  const open = vi.fn();
+  const { unmount } = render(<MediaContext.Provider value={{ runId: "r1", items: [page], open }}><Gallery /></MediaContext.Provider>);
+  fireEvent.click(screen.getByRole("button", { name: "Open why-it-failed.neo.html" }));
+  expect(open).toHaveBeenCalledWith("p1");
+  unmount();
+  render(<Viewer items={[page]} at="p1" runId="r1" onMove={() => {}} onClose={() => {}} />);
+  const frame = screen.getByTitle("why it failed");
+  expect(frame).toHaveAttribute("src", "/api/runs/r1/media/p1");
+  expect(frame.getAttribute("sandbox")).toContain("allow-scripts");
+  expect(frame.getAttribute("sandbox")).not.toContain("allow-same-origin");
+});

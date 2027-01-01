@@ -1,9 +1,12 @@
-"""Pictures and videos of a run, for its page on the dashboard: files attached in Slack, and files the agent made.
+"""Pictures, videos and pages of a run, for the dashboard: files attached in Slack, and files the agent made.
 
 Nothing here serves a path a browser names. A run's page lists what the run itself mentions (refs()), and gets each
 one by a key from that list. A file is shown only when it really is a picture or a video (its first bytes, not its
 name), lies in the home of the account the run worked in, and is in no hidden folder. neo can't read another account's
 files, so neo-run looks and reads as that account (deploy/linux/neo-run, media()), with the same rules as look() here.
+
+A page is an HTML file the agent made to explain something (prompts/pages.md). Only a name ending in .neo.html counts, so
+a repository's own HTML never shows, and the browser runs it cut off from the dashboard (PAGE_POLICY).
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from .runner import Run, cos_home
 log = logging.getLogger("cos.media")
 
 MAX_BYTES = 300 * 1024 * 1024  # one file
+MAX_PAGE_BYTES = 8 * 1024 * 1024
 MAX_SLACK_BYTES = 100 * 1024 * 1024
 MAX_REFS = 300  # the newest mentions looked at
 MAX_SHOWN = 80
@@ -36,7 +40,18 @@ LOOK_BYTES = 4 * 1024 * 1024  # neo-run's answer about MAX_REFS files is far sma
 COPIES = threading.BoundedSemaphore(3)  # a page can ask for every video at once
 SAID = ("prompt", "text")  # what a person or the agent wrote, as opposed to what a tool printed
 
-_EXT = r"(?:png|jpe?g|gif|webp|avif|mp4|m4v|mov|webm)"
+PAGE = ".neo.html"
+PAGE_TYPE = "text/html; charset=utf-8"
+# Its own scripts and styles run, in an origin of its own: no cookies, no neo API, no requests. Links open in a new tab.
+# This alone doesn't stop a page sending itself to another site, its text in the address. In the dashboard's frame,
+# FRAME_POLICY on the dashboard does; opened on its own, a page gets no scripts (PAGE_ALONE_POLICY).
+PAGE_POLICY = ("default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; "
+               "media-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'; "
+               "sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox")
+PAGE_ALONE_POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; form-action 'none'; base-uri 'none'; sandbox"
+FRAME_POLICY = "frame-src 'self'"
+
+_EXT = r"(?:png|jpe?g|gif|webp|avif|mp4|m4v|mov|webm|neo\.html)"
 # Not a web address's path (nothing before it may be ":" or "/"), and no spaces: a name with one can't be told from prose.
 _PATH_RE = re.compile(rf"(?<![\w/.:@~+=,-])((?:~/|\.{{1,2}}/|/)?[\w.@+-]+(?:/[\w.@+=,-]+)*\.{_EXT})(?![\w/]|\.\w)", re.I)
 _ATTACHED_RE = re.compile(r"(?:- ([^\n`]{1,130}): )?`?neo-slack file (F[A-Z0-9]{6,})")
@@ -44,7 +59,7 @@ _POSTED_RE = re.compile(r"slack\.com/files/\w+/(F[A-Z0-9]{6,})/([\w.%-]+)")
 _CD_RE = re.compile(r"(?:^|&&|;|\n)\s*cd\s+([~/.\w@+-][^\s;&|]*)")
 _VIDEO = (".mp4", ".m4v", ".mov", ".webm")
 _ANY = re.compile(rf"\.{_EXT}|neo-slack file ", re.I)  # a quick look before the finer ones
-_IS_MEDIA = re.compile(rf"\.{_EXT}$", re.I)
+_IS_MEDIA = re.compile(r"\.(?:png|jpe?g|gif|webp|avif|mp4|m4v|mov|webm)$", re.I)  # a page is never taken from Slack
 
 _lock = threading.Lock()
 _scan_lock = threading.Lock()
@@ -75,8 +90,12 @@ def sniff(head: bytes) -> Optional[str]:
     return None
 
 
+def is_page(path: str, head: bytes, size: int) -> bool:
+    return path.endswith(PAGE) and size <= MAX_PAGE_BYTES and head.lstrip(b"\xef\xbb\xbf \t\r\n")[:14].lower() == b"<!doctype html"
+
+
 def look(path: str, home: Path, extra: tuple = ()) -> Optional[tuple[int, dict]]:
-    """(open fd, {path, size, mtime, type}) of a picture or video that may be shown, or None. extra: folders outside
+    """(open fd, {path, size, mtime, type}) of a picture, video or page that may be shown, or None. extra: folders outside
     home that count too (the run's own). The caller closes the fd."""
     real = os.path.realpath(os.path.join(home, path[2:]) if path.startswith("~/") else path)
     for root in (home, *extra):
@@ -96,7 +115,8 @@ def look(path: str, home: Path, extra: tuple = ()) -> Optional[tuple[int, dict]]
         return None
     try:
         info = os.fstat(fd)
-        kind = sniff(os.pread(fd, 32, 0)) if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_BYTES else None
+        head = os.pread(fd, 32, 0) if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= MAX_BYTES else b""
+        kind = sniff(head) or ("text/html" if is_page(real, head, info.st_size) else None)
     except OSError:
         kind = None
     if not kind:
@@ -231,7 +251,7 @@ def listing(run: Run) -> list[dict]:
             if not info or not r["said"] and info["mtime"] < started:
                 continue  # gone, not ours to show, or a listing of files that were there before
             key = hashlib.sha256(f"{meta.get('account')}|{info['path']}|{info['mtime']}|{info['size']}".encode()).hexdigest()[:20]
-            row = {"key": key, "path": info["path"], "name": r["name"], "type": info["type"].split("/")[0], "size": info["size"],
+            row = {"key": key, "path": info["path"], "name": r["name"], "type": "page" if info["type"] == "text/html" else info["type"].split("/")[0], "size": info["size"],
                    "mtime": info["mtime"], "refs": r["refs"]}
             if key in rows:
                 row["refs"] = list(dict.fromkeys(rows.pop(key)["refs"] + row["refs"]))
@@ -385,7 +405,7 @@ def fetch(run: Run, key: str) -> Optional[tuple]:
                 part.unlink(missing_ok=True)
             _sweep(root, held)
         fh = held.open("rb")  # open before the lock goes: a sweep may delete it, but not from under a reader
-    kind = sniff(fh.read(32))
+    kind = PAGE_TYPE if row["type"] == "page" else sniff(fh.read(32))
     if not kind:
         fh.close()
         return None

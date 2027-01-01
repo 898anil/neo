@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import os
 import re
+from urllib.parse import quote
 import time
 from dataclasses import dataclass, field
 from typing import Optional
@@ -279,6 +280,30 @@ def code_block(text: str, limit: int = 2800) -> str:
 
 
 _LOCAL_LINK = re.compile(r"\[([^\]]+)\]\((/[^)\s]+)\)")
+
+
+_PAGE_PATH = r"(?:~/|\.{1,2}/|/)?(?:[\w.@+=,-]+/)*([\w.@+=,-]+\.neo\.html)"
+# In order: a code block, a Markdown link, code, a web address (all kept unless they are just a page's path), a bare path.
+_PAGE = re.compile(rf"```[\s\S]*?(?:```|$)|\[([^\]\n]{{0,300}})\]\(([^()\s]{{0,1000}})\)|`([^`\n]{{1,1000}})`|\w+://\S+"
+                   rf"|(?<![\w/.:@~+=,-]){_PAGE_PATH}(?![\w/]|\.\w)")
+_ONLY_PAGE = re.compile(_PAGE_PATH)
+
+
+def page_links(text: str, dashboard_url: Optional[str], run_id: str) -> str:
+    """Where an answer names a page the agent made (cos/media.py), a link that opens it on the dashboard."""
+    if not dashboard_url or ".neo.html" not in text:
+        return text
+
+    def link(m: re.Match) -> str:
+        label, target, code, bare = m.groups()
+        alone = _ONLY_PAGE.fullmatch(target or code or "")
+        name = bare or (alone and alone.group(1))
+        if not name:
+            return m.group(0)
+        label = label or name.removesuffix(".neo.html").replace("-", " ")
+        return f"[{label}]({dashboard_url.rstrip('/')}/#/run/{run_id}/page/{quote(name, safe='')})"
+
+    return _PAGE.sub(link, text)
 
 
 def slack_markdown(text: str) -> str:

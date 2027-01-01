@@ -19,6 +19,11 @@ describe("parseRoute", () => {
     expect(parseRoute("#20261218-092306-82914b")).toEqual({ name: "run", id: "20261218-092306-82914b" }); // Slack run links
     expect(parseRoute("#20261218-092306")).toEqual({ name: "home" });
   });
+  it("opens a page a run made", () => {
+    const route = { name: "run", id: "r1", page: "why it.neo.html" } as const;
+    expect(routeHref(route)).toBe("#/run/r1/page/why%20it.neo.html");
+    expect(parseRoute(routeHref(route))).toEqual(route);
+  });
   it("falls back to home for anything else", () => {
     expect(parseRoute("#/nope/x")).toEqual({ name: "home" });
     expect(parseRoute("#/agent/only-session")).toEqual({ name: "home" });

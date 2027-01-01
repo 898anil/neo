@@ -965,7 +965,7 @@ class Handler(BaseHTTPRequestHandler):
         return True
 
     def _run_media(self, run: Run, viewer: str | None, key: str | None):
-        """The pictures and videos of a run (cos/media.py), or one of them by its key, in ranges so a video can be
+        """The pictures, videos and pages of a run (cos/media.py), or one of them by its key, in ranges so a video can be
         sought. The caller checked that the viewer may open the run."""
         from . import media
 
@@ -996,14 +996,17 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(HTTPStatus.PARTIAL_CONTENT if part else HTTPStatus.OK)
             self.send_header("Content-Type", content_type)
             self.send_header("X-Content-Type-Options", "nosniff")
-            self.send_header("Content-Security-Policy", "default-src 'none'; sandbox")
+            self.send_header("Content-Security-Policy", (
+                "default-src 'none'; sandbox" if content_type != media.PAGE_TYPE
+                else media.PAGE_POLICY if self.headers.get("Sec-Fetch-Dest") == "iframe" else media.PAGE_ALONE_POLICY))
             self.send_header("Cross-Origin-Resource-Policy", "same-origin")
             self.send_header("Content-Disposition", f"inline; filename*=UTF-8''{quote(name)}")
             self.send_header("Accept-Ranges", "bytes")
             if part:
                 self.send_header("Content-Range", f"bytes {first}-{last}/{size}")
             self.send_header("Content-Length", str(last - first + 1))
-            self.send_header("Cache-Control", "private, max-age=86400, immutable")  # a changed file has another key
+            self.send_header("Cache-Control", "private, no-store" if content_type == media.PAGE_TYPE
+                             else "private, max-age=86400, immutable")  # a changed file has another key; a page's policy depends on who asks
             self.end_headers()
             fh.seek(first)
             left = last - first + 1
@@ -1933,6 +1936,9 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Vary", "Accept-Encoding")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "public, max-age=31536000, immutable" if immutable else "no-store")
+        if content_type.startswith("text/html"):
+            from .media import FRAME_POLICY
+            self.send_header("Content-Security-Policy", FRAME_POLICY)  # a page an agent made can't leave its frame for another site
         self.end_headers()
         self.wfile.write(body)
 

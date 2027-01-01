@@ -23,7 +23,7 @@
 .gallery .tiles.small .tile { min-width: 0; height: 78px; }
 .gallery .tiles.small .tile img, .gallery .tiles.small .tile video { width: 100%; min-width: 0; max-width: none; }
 
-.viewer { position: fixed; inset: 0; z-index: 60; display: grid; grid-template-rows: auto minmax(0, 1fr); background: #0f1014; color: #e9eaee; outline: 0; }
+.viewer { position: fixed; inset: 0; z-index: 60; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); background: #0f1014; color: #e9eaee; outline: 0; }
 .viewer header { display: flex; align-items: center; gap: 12px; padding: 10px 16px; }
 .viewer header .num { color: #a5a8b3; font-size: 13.5px; white-space: nowrap; }
 .viewer .grow { flex: 1; }
@@ -48,3 +48,13 @@
   .tile { height: 150px; }
   .tile-name { opacity: 1; }
 }
+
+.tile.page { cursor: pointer; flex-direction: column; justify-content: center; gap: 4px; height: auto; min-height: 72px; min-width: 220px; padding: 12px 16px; }
+.tile.page b { font-size: 16px; }
+.tile.page b::first-letter { text-transform: uppercase; }
+.tile.page span { color: var(--info); font-size: 14px; }
+.tiles.small .tile.page { height: auto; min-height: 44px; min-width: 0; padding: 8px 10px; }
+.gallery .tiles.small .tile.page { grid-column: 1 / -1; height: auto; }
+.viewer .stage.page { padding: 0; }
+.viewer .stage.page iframe { width: 100%; height: 100%; border: 0; background: Canvas; }
+@media (max-width: 900px) { .viewer .stage.page:not(:last-child) { padding-bottom: 72px; } .viewer header .num { display: none; } .viewer header .btn { flex: none; } }
