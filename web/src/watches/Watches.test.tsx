@@ -146,3 +146,11 @@ it("Escape closes the watch editor", async () => {
   act(() => { fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" }); });
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+it("keeps what neo is following in one shut line", async () => {
+  const row = { kind: "loop" as const, href: "#/x", at: 1797605000 };
+  render(<Watches home={{ now: 1797605933, since: null, counts: {}, in_flight: [], moved: [], decide: [], regressed: [{ ...row, key: "loop:b", title: "Queue is stale" }], others: [] }} />);
+  const list = await screen.findByRole("list", { name: "Alerts and fixes neo is following", hidden: true });
+  expect(list.closest("details")).not.toHaveAttribute("open");
+  expect(within(list).getByRole("link", { hidden: true })).toHaveAttribute("href", "#/item/loop%3Ab");
+});

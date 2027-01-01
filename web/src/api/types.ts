@@ -41,7 +41,7 @@ export type TaskRow = {
   session?: string; pane?: string; sid?: string | null; closed?: boolean; by_neo?: boolean; // closed: you took it off your list; by_neo: no id, but Neo started it
 };
 // A pull request the task opened. deploy: live, none (nothing to deploy), waiting (merged, prod is older), unknown (no proof).
-export type TaskPr = { url: string; number: number; repo: string; state: "OPEN" | "MERGED" | "CLOSED"; ci?: string | null; deploy?: "live" | "none" | "waiting" | "unknown" | null };
+export type TaskPr = { url: string; number: number; repo: string; state: "OPEN" | "MERGED" | "CLOSED"; ci?: string | null; deploy?: "live" | "none" | "waiting" | "unknown" | null; draft?: boolean; review?: string };
 export type TaskList = { rows: TaskRow[]; total: number };
 type Tone = "ok" | "new" | "changed" | "broken" | "unsure" | "neutral";
 // cos/digest.py SCHEMA: the summary beside a session, filled by a model and drawn here.

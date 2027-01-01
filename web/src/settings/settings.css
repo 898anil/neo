@@ -11,5 +11,4 @@
 .usage .bar i { display: block; height: 100%; background: var(--info); }
 .usage .hot .bar i { background: var(--warn); }
 .usage small { color: var(--faint); font-size: 12px; }
-.rail .usage { margin-top: 4px; }
 @media (max-width: 720px) { .settings { padding: 16px 16px 32px; } }

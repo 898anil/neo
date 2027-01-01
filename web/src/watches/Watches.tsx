@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api/client";
-import type { Finding, SystemWatch, Watch, WatchData } from "../api/types";
+import type { Finding, Home, SystemWatch, Watch, WatchData } from "../api/types";
 import { usePoll } from "../api/usePoll";
 import { useUndo } from "../app/Undo";
+import { rowHref } from "../app/open";
+import { followUps } from "../home/glance";
 import { Later } from "../home/Later";
 import { whenText, type When } from "../home/times";
 import { hide, show, useLeaving } from "../sessions/closing";
@@ -106,7 +108,7 @@ function SystemRow({ w, refresh }: { w: SystemWatch; refresh: () => Promise<void
 }
 
 // What your watches found, what is being fixed, and the watches themselves.
-export function Watches({ findingId }: { findingId?: string }) {
+export function Watches({ findingId, home }: { findingId?: string; home?: Home }) {
   const poll = usePoll<WatchData>("/api/watches", 30000);
   const [filter, setFilter] = useState<FindingFilter>({});
   const [shown, setShown] = useState(PAGE);
@@ -142,6 +144,7 @@ export function Watches({ findingId }: { findingId?: string }) {
   const found = pickFindings(mine, filter);
   const fixing = pickFindings(d.findings, { status: "working" });
   const n = countBySeverity(mine);
+  const following = home ? followUps(home, home.now || Date.now() / 1000) : [];
   const current = extra?.id === findingId ? extra : listed;
   const toggle = (k: keyof FindingFilter, v?: string) => { setShown(PAGE); setFilter((f) => ({ ...f, [k]: f[k] === v ? undefined : v })); };
   return (
@@ -239,6 +242,23 @@ export function Watches({ findingId }: { findingId?: string }) {
                     <span className="t">{f.title}</span>
                     <span className="when m">{ago(f.status_at)}</span>
                     <span className="s">{f.status === "dismissed" ? "You ignored it" : f.closed_why || "It stopped"}</span>
+                  </a>
+                </li>
+              ))}
+            </ul>
+          </details>
+        )}
+        {following.length > 0 && (
+          <details className="closed">
+            <summary>Alerts and fixes neo is following <span className="count">{following.length}</span></summary>
+            <ul className="flist" aria-label="Alerts and fixes neo is following">
+              {following.map((l) => (
+                <li key={l.key}>
+                  <a href={rowHref(l.key, l.href)}>
+                    <span className="sev" aria-hidden />
+                    <span className="t">{l.title}</span>
+                    <span className="when m">{l.elapsed}</span>
+                    <span className="s">{l.line}</span>
                   </a>
                 </li>
               ))}
