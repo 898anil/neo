@@ -139,6 +139,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Ask another person's chief of staff.")
     parser.add_argument("question", nargs="?", default="")
     parser.add_argument("--tried", default="", help="what you already tried yourself, and why it wasn't enough")
+    parser.add_argument("--mailbox", default="", metavar="PEER", help="ask an authorized mailbox peer")
+    parser.add_argument("--mailbox-result", default="", metavar="REQUEST", help="read an earlier mailbox request")
     parser.add_argument("--work", action="store_true", help="ask them to do it with their access (a background task)")
     parser.add_argument("--status", nargs="?", const="all", default=None, metavar="TASK",
                         help="how the work you asked for is going (one task id, or all)")
@@ -155,6 +157,20 @@ def main() -> int:
     if not (url and token and run_id):
         print("neo-ask only works inside a run neo started for a person.")
         return 2
+    if args.mailbox or args.mailbox_result:
+        if (args.mailbox and args.mailbox_result) or args.file or args.work or args.tell or args.wait or args.status is not None or args.inbox is not None or args.to or args.task:
+            parser.error("mailbox asks cannot be combined with other modes or files")
+        if args.mailbox and not (args.question and args.tried):
+            parser.error("--mailbox needs a question and --tried")
+        if args.mailbox_result and (args.question or args.tried):
+            parser.error("--mailbox-result takes a request id only")
+        body = {"run_id": run_id, "mailbox": "send" if args.mailbox else "result",
+                "peer": args.mailbox, "question": args.question, "tried": args.tried,
+                "request_id": args.mailbox_result}
+        out = post(url, token, body)
+        print(f"[{out.get('status', '?')}]" + (f" request {out['request_id']}" if out.get('request_id') else ""))
+        show(str(out.get("text") or ""))
+        return 0 if out.get("status") in ("answered", "pending") else 3
     if args.wait:
         return wait_for(url, token, run_id, args.wait)
     if args.inbox is not None:

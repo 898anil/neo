@@ -3373,6 +3373,21 @@ def _start_dashboard() -> None:
     threading.Thread(target=serve, args=(DASHBOARD_HOST, int(DASHBOARD_PORT)), daemon=True, name="dashboard").start()
 
 
+def start_mailbox(config_path, source, slack_client):
+    import importlib.util
+    from cos import mailbox_connector
+
+    config = json.loads(Path(config_path).read_text())
+    mailbox_connector.check_version(source)
+    spec = importlib.util.spec_from_file_location("neo_mailbox_client", config["client_path"])
+    if spec is None or spec.loader is None:
+        raise SystemExit("Cannot load mailbox client")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return mailbox_connector.start(config, source, module.Client,
+                                   lambda user: may_use(slack_client, user))
+
+
 async def main() -> None:
     global BOT_USER_ID, TEAM_ID
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -3404,6 +3419,9 @@ async def main() -> None:
     slackread.TOKEN = app.client.token  # neo-slack: agents read the conversation their request came from
     TEAM_ID = auth.get("team_id")
     TEAM_URL = auth.get("url")
+    mailbox_config = os.environ.get("NEO_MAILBOX_CONFIG")
+    if mailbox_config:
+        mailbox_task = start_mailbox(mailbox_config, Path(__file__).resolve().parent, app.client)  # noqa: F841
     _start_dashboard()
     log.info(
         "Starting Neo bot (bot=%s, engine=%s, mode=%s, workdir=%s, dashboard=%s, allowlist=%s)",
